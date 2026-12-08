@@ -3,6 +3,7 @@
 import { useState, type KeyboardEvent } from "react";
 import {
   Check,
+  Cloud,
   Download,
   Film,
   Loader2,
@@ -29,12 +30,16 @@ export type AutosaveStatus = "idle" | "saving" | "saved" | "error";
 
 interface EditorHeaderProps {
   autosaveStatus: AutosaveStatus;
+  cloudUserEmail: string | null;
+  onOpenCloud: () => void;
   onResetDraft: () => void;
   onExportClick: () => void;
 }
 
 export function EditorHeader({
   autosaveStatus,
+  cloudUserEmail,
+  onOpenCloud,
   onResetDraft,
   onExportClick,
 }: EditorHeaderProps) {
@@ -125,8 +130,29 @@ export function EditorHeader({
         )}
       </div>
 
-      {/* Right: Reset Draft + Aspect Ratio Selector + Export Button */}
+      {/* Right: Cloud + Reset Draft + Aspect Ratio Selector + Export Button */}
       <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={onOpenCloud}
+          title={
+            cloudUserEmail
+              ? `Đã kết nối Supabase (${cloudUserEmail}) — Quản lý dự án Cloud`
+              : "Đăng nhập & đồng bộ dự án với Supabase Cloud"
+          }
+          aria-label="Mở Supabase Cloud và tài khoản"
+          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${
+            cloudUserEmail
+              ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25"
+              : "border-zinc-800 bg-[#161619] text-zinc-300 hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100"
+          }`}
+        >
+          <Cloud className="h-3.5 w-3.5" aria-hidden="true" />
+          <span className="max-w-24 truncate">
+            {cloudUserEmail ? cloudUserEmail.split("@")[0] : "Cloud"}
+          </span>
+        </button>
+
         <button
           type="button"
           onClick={onResetDraft}

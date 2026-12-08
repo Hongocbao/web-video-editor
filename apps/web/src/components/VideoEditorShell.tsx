@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import type { User } from "@supabase/supabase-js";
 import {
   AudioMasterClock,
   browserMediaCache,
@@ -13,6 +14,7 @@ import {
   restoreDraftFromIndexedDB,
   saveDraftToIndexedDB,
 } from "@/lib/projectPersistence";
+import { getSupabaseClient } from "@/lib/supabaseClient";
 import { EditorHeader, type AutosaveStatus } from "./EditorHeader";
 import { PreviewStage } from "./preview/PreviewStage";
 import { PlaybackControls } from "./preview/PlaybackControls";
@@ -20,6 +22,7 @@ import { EditorToolbar } from "./timeline/EditorToolbar";
 import { TimelinePanel } from "./timeline/TimelinePanel";
 import { BottomToolBar } from "./BottomToolBar";
 import { ExportModal } from "./export/ExportModal";
+import { SupabaseCloudModal } from "./cloud/SupabaseCloudModal";
 
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -35,9 +38,33 @@ function isEditableElement(target: EventTarget | null): boolean {
 export function VideoEditorShell() {
   const isPlaying = useProjectStore((s) => s.isPlaying);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
+  const [isCloudModalOpen, setIsCloudModalOpen] = useState(false);
+  const [cloudUser, setCloudUser] = useState<User | null>(null);
   const [autosaveStatus, setAutosaveStatus] = useState<AutosaveStatus>("idle");
   const clockRef = useRef<AudioMasterClock | null>(null);
   const hydratedRef = useRef(false);
+
+  // Theo dõi phiên đăng nhập Supabase (an toàn nếu chưa cấu hình env)
+  useEffect(() => {
+    const supabase = getSupabaseClient();
+    if (!supabase) return;
+
+    let mounted = true;
+    void supabase.auth.getUser().then(({ data }) => {
+      if (mounted) setCloudUser(data.user ?? null);
+    });
+
+    const { data: authSub } = supabase.auth.onAuthStateChange(
+      (_event, session) => {
+        if (mounted) setCloudUser(session?.user ?? null);
+      },
+    );
+
+    return () => {
+      mounted = false;
+      authSub.subscription.unsubscribe();
+    };
+  }, []);
 
   // Tự động khôi phục dự án + media từ IndexedDB khi mở trang / F5
   useEffect(() => {
@@ -159,7 +186,7 @@ export function VideoEditorShell() {
 
   // Phím tắt chuẩn theo skill timeline-ui
   useEffect(() => {
-    if (isExportModalOpen) return;
+    if (isExportModalOpen || isCloudModalOpen) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (isEditableElement(e.target)) return;
@@ -229,7 +256,7 @@ export function VideoEditorShell() {
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isExportModalOpen]);
+  }, [isExportModalOpen, isCloudModalOpen]);
 
   const handleResetDraft = async () => {
     const confirmed =
@@ -259,6 +286,11 @@ export function VideoEditorShell() {
       <div className="mx-auto w-full max-w-5xl rounded-2xl border border-zinc-800/90 bg-[#18181b] p-4 sm:p-5 shadow-2xl shadow-black/50">
         <EditorHeader
           autosaveStatus={autosaveStatus}
+          cloudUserEmail={cloudUser?.email ?? null}
+          onOpenCloud={() => {
+            useProjectStore.getState().setIsPlaying(false);
+            setIsCloudModalOpen(true);
+          }}
           onResetDraft={() => void handleResetDraft()}
           onExportClick={() => {
             useProjectStore.getState().setIsPlaying(false);
@@ -280,6 +312,12 @@ export function VideoEditorShell() {
       <ExportModal
         open={isExportModalOpen}
         onClose={() => setIsExportModalOpen(false)}
+      />
+
+      <SupabaseCloudModal
+        open={isCloudModalOpen}
+        user={cloudUser}
+        onClose={() => setIsCloudModalOpen(false)}
       />
     </main>
   );

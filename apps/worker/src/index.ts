@@ -9,7 +9,7 @@ import {
   buildFFmpegExportPlan,
   type ExportResolution,
 } from "@video-editor/engine";
-import { config } from "./config";
+import { config, resolveDatabaseSsl } from "./config";
 import { downloadObjectToFile, uploadFileToObject } from "./storage";
 import { probeHasAudioStream, runNativeFFmpeg } from "./ffmpeg-runner";
 
@@ -26,6 +26,7 @@ interface ExportJobPayload {
 
 const pool = new Pool({
   connectionString: config.DATABASE_URL,
+  ssl: resolveDatabaseSsl(config.DATABASE_URL, config.DATABASE_SSL),
   max: 5,
 });
 

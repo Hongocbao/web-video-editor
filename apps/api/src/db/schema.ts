@@ -9,6 +9,7 @@ import type { ProjectJSON } from "@video-editor/schema";
 
 export const projects = pgTable("projects", {
   id: text("id").primaryKey(),
+  userId: text("user_id"),
   name: text("name").notNull(),
   projectJson: jsonb("project_json").$type<ProjectJSON>().notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
@@ -17,6 +18,7 @@ export const projects = pgTable("projects", {
 
 export const exportJobs = pgTable("export_jobs", {
   id: text("id").primaryKey(),
+  userId: text("user_id"),
   projectId: text("project_id").notNull(),
   resolution: text("resolution").notNull(),
   status: text("status").notNull().default("queued"),
