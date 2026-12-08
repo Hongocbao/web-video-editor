@@ -1,0 +1,17 @@
+export {
+  MAX_BROWSER_EXPORT_DURATION_MS,
+  analyzeProjectForExport,
+  buildAtempoFilters,
+  buildFFmpegExportPlan,
+  getExportDimensions,
+  type ExportAnalysis,
+  type ExportDimensions,
+  type ExportOptions,
+  type ExportResolution,
+  type ExportWarning,
+  type ExportWarningCode,
+  type FFmpegExportPlan,
+  type FFmpegMediaFileSpec,
+  type FFmpegTextOverlaySpec,
+  type MediaSourceCapabilities,
+} from "./ffmpeg-builder";
