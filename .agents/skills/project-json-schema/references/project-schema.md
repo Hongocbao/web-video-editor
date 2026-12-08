@@ -48,6 +48,8 @@ ProjectJSON
 | `textContent` | `string?` | Nội dung chữ (bắt buộc không rỗng với track `text`) |
 | `textStyle` | `object?` | `{ font, sizePx, color, align, backgroundColor? }` |
 | `transform` | `object?` | `{ x, y, scale, rotation, opacity }` |
+| `transitionIn` | `object?` | `{ type: "none" \| "fade" \| "slideLeft" \| "zoomIn", durationMs }` |
+| `transitionOut` | `object?` | `{ type: "none" \| "fade" \| "slideLeft" \| "zoomIn", durationMs }` |
 | `effects` | `array` | `[{ type, params }]` |
 
 ### Ràng buộc thời gian
@@ -56,5 +58,5 @@ ProjectJSON
 - Nếu có `assetId` và `asset.duration`: `trimEnd <= asset.duration`.
 
 ## effect.type hiện hỗ trợ
-`brightness`, `contrast`, `saturation`, `blur`, `fadeIn`, `fadeOut`.
+`brightness`, `contrast`, `saturation`, `blur`, `fadeIn`, `fadeOut`, `chromaKey` (`{ enabled, color, similarity, smoothness }`).
 Thêm loại mới thì cập nhật đồng thời file này, `packages/schema/src/project.ts`, và `scripts/validate_project.py`.

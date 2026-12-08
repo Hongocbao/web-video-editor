@@ -1,7 +1,11 @@
 import type { AspectRatio, AssetType, Clip, ProjectJSON } from "@video-editor/schema";
-import { getClipFilterValues, getProjectDuration } from "../timeline/operations";
+import {
+  getClipChromaKey,
+  getClipFilterValues,
+  getProjectDuration,
+} from "../timeline/operations";
 
-export type ExportResolution = "720p" | "1080p";
+export type ExportResolution = "720p" | "1080p" | "4k";
 
 export const MAX_BROWSER_EXPORT_DURATION_MS = 180_000; // 3 phút
 
@@ -74,6 +78,12 @@ export function getExportDimensions(
     if (aspectRatio === "9:16") return { width: 720, height: 1280 };
     if (aspectRatio === "1:1") return { width: 720, height: 720 };
     return { width: 1280, height: 720 };
+  }
+
+  if (resolution === "4k") {
+    if (aspectRatio === "9:16") return { width: 2160, height: 3840 };
+    if (aspectRatio === "1:1") return { width: 2160, height: 2160 };
+    return { width: 3840, height: 2160 };
   }
 
   if (aspectRatio === "9:16") return { width: 1080, height: 1920 };
@@ -220,6 +230,73 @@ function buildOpacityFilterSegment(clip: Clip): string {
   return `,format=rgba,colorchannelmixer=aa=${Math.max(0, opacity).toFixed(3)}`;
 }
 
+function buildChromaKeyFilterSegment(clip: Clip): string {
+  const chroma = getClipChromaKey(clip);
+  if (!chroma.enabled) return "";
+  const hex = chroma.color.replace("#", "").toLowerCase();
+  return `,format=rgba,chromakey=color=0x${hex}:similarity=${chroma.similarity.toFixed(3)}:blend=${chroma.smoothness.toFixed(3)}`;
+}
+
+function buildTransitionFilters(clip: Clip): {
+  fadeSegment: string;
+  overlayXExpr: string;
+} {
+  const startSec = clip.startTime / 1000;
+  const durSec = clip.duration / 1000;
+  const endSec = startSec + durSec;
+
+  const fadeParts: string[] = [];
+  let needsRgba = false;
+
+  const trIn = clip.transitionIn;
+  const inDurSec =
+    trIn && trIn.type !== "none" && trIn.durationMs > 0
+      ? Math.min(durSec / 2, trIn.durationMs / 1000)
+      : 0;
+
+  const trOut = clip.transitionOut;
+  const outDurSec =
+    trOut && trOut.type !== "none" && trOut.durationMs > 0
+      ? Math.min(durSec / 2, trOut.durationMs / 1000)
+      : 0;
+
+  if (trIn && (trIn.type === "fade" || trIn.type === "zoomIn") && inDurSec > 0) {
+    needsRgba = true;
+    fadeParts.push(`fade=t=in:st=0:d=${inDurSec.toFixed(3)}:alpha=1`);
+  }
+
+  if (trOut && (trOut.type === "fade" || trOut.type === "zoomIn") && outDurSec > 0) {
+    needsRgba = true;
+    const outStart = Math.max(0, durSec - outDurSec);
+    fadeParts.push(
+      `fade=t=out:st=${outStart.toFixed(3)}:d=${outDurSec.toFixed(3)}:alpha=1`,
+    );
+  }
+
+  // Biểu thức dịch chuyển X mượt cho hiệu ứng slideLeft
+  const hasSlideIn = trIn?.type === "slideLeft" && inDurSec > 0;
+  const hasSlideOut = trOut?.type === "slideLeft" && outDurSec > 0;
+  let overlayXExpr = "0";
+  if (hasSlideIn && hasSlideOut) {
+    const inEnd = (startSec + inDurSec).toFixed(3);
+    const outStart = (endSec - outDurSec).toFixed(3);
+    overlayXExpr = `'if(lt(t,${inEnd}),W*(1-(t-${startSec.toFixed(3)})/${inDurSec.toFixed(3)}),if(gt(t,${outStart}),-W*((t-${outStart})/${outDurSec.toFixed(3)}),0))'`;
+  } else if (hasSlideIn) {
+    const inEnd = (startSec + inDurSec).toFixed(3);
+    overlayXExpr = `'if(lt(t,${inEnd}),W*(1-(t-${startSec.toFixed(3)})/${inDurSec.toFixed(3)}),0)'`;
+  } else if (hasSlideOut) {
+    const outStart = (endSec - outDurSec).toFixed(3);
+    overlayXExpr = `'if(gt(t,${outStart}),-W*((t-${outStart})/${outDurSec.toFixed(3)}),0)'`;
+  }
+
+  const fadeSegment =
+    fadeParts.length > 0
+      ? `${needsRgba ? ",format=rgba" : ""},${fadeParts.join(",")}`
+      : "";
+
+  return { fadeSegment, overlayXExpr };
+}
+
 /**
  * Chuyển đổi ProjectJSON thành kế hoạch & mảng tham số CLI cho FFmpeg.wasm:
  * - Cắt ghép theo trimStart / trimEnd
@@ -303,6 +380,8 @@ export function buildFFmpegExportPlan(
         const kind = resolveClipAssetKind(project, clip, "video");
         const eqFilter = buildEqFilterSegment(clip);
         const alphaFilter = buildOpacityFilterSegment(clip);
+        const chromaFilter = buildChromaKeyFilterSegment(clip);
+        const { fadeSegment, overlayXExpr } = buildTransitionFilters(clip);
         const clipLabel = `vc_${videoStepCount}`;
         const nextVideoLabel = `v_${videoStepCount}`;
         videoStepCount += 1;
@@ -315,7 +394,7 @@ export function buildFFmpegExportPlan(
             const imgIdx = nextInputIndex++;
             inputArgs.push("-loop", "1", "-t", clipDurSec, "-i", virtualName);
             filterChains.push(
-              `[${imgIdx}:v]fps=${fps},scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1${eqFilter}${alphaFilter},setpts=PTS-STARTPTS+${startSec}/TB[${clipLabel}]`,
+              `[${imgIdx}:v]fps=${fps},scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1${eqFilter}${chromaFilter}${alphaFilter}${fadeSegment},setpts=PTS-STARTPTS+${startSec}/TB[${clipLabel}]`,
             );
           } else {
             const vidIdx = ensureStreamInputIndex(clip.src, "video");
@@ -324,7 +403,7 @@ export function buildFFmpegExportPlan(
                 ? "PTS-STARTPTS"
                 : `(PTS-STARTPTS)/${clip.speed.toFixed(4)}`;
             filterChains.push(
-              `[${vidIdx}:v]trim=start=${trimStartSec}:end=${trimEndSec},setpts=${speedExpr},fps=${fps},scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1${eqFilter}${alphaFilter},setpts=PTS+${startSec}/TB[${clipLabel}]`,
+              `[${vidIdx}:v]trim=start=${trimStartSec}:end=${trimEndSec},setpts=${speedExpr},fps=${fps},scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1${eqFilter}${chromaFilter}${alphaFilter}${fadeSegment},setpts=PTS+${startSec}/TB[${clipLabel}]`,
             );
 
             // Trộn âm thanh gốc của video clip nếu clip có stream audio và volume > 0
@@ -344,12 +423,12 @@ export function buildFFmpegExportPlan(
         } else {
           usedSyntheticFallback = true;
           filterChains.push(
-            `color=c=#252238:s=${width}x${height}:r=${fps}:d=${clipDurSec}${eqFilter}${alphaFilter},setpts=PTS+${startSec}/TB[${clipLabel}]`,
+            `color=c=#252238:s=${width}x${height}:r=${fps}:d=${clipDurSec}${eqFilter}${chromaFilter}${alphaFilter}${fadeSegment},setpts=PTS+${startSec}/TB[${clipLabel}]`,
           );
         }
 
         filterChains.push(
-          `[${currentVideoLabel}][${clipLabel}]overlay=0:0:enable='between(t,${startSec},${endSec})':eof_action=pass[${nextVideoLabel}]`,
+          `[${currentVideoLabel}][${clipLabel}]overlay=x=${overlayXExpr}:y=0:enable='between(t,${startSec},${endSec})':eof_action=pass[${nextVideoLabel}]`,
         );
         currentVideoLabel = nextVideoLabel;
       }

@@ -190,3 +190,135 @@ export function resolveNonOverlappingStartTime(
   }
   return closest;
 }
+
+export const MIN_CLIP_DURATION_MS = 200;
+
+export interface TrimHandleResult {
+  startTime: number;
+  duration: number;
+  trimStart: number;
+  trimEnd: number;
+  guideMs: number | null;
+}
+
+/**
+ * Tính toán vị trí hợp lệ khi kéo tay nắm Trim trái hoặc phải trên Timeline:
+ * - Tự động hút (snap < 8px) vào mốc 0, playhead và mép clip khác
+ * - Chống chồng lấn với clip lân cận trên cùng track
+ * - Tôn trọng biên file nguồn [0, assetDurationMs] cho video/audio (ảnh & chữ giãn tự do)
+ */
+export function resolveTrimHandleBounds(params: {
+  edge: "left" | "right";
+  clip: Clip;
+  trackClips: readonly Clip[];
+  isSourceBounded: boolean;
+  assetDurationMs?: number;
+  desiredEdgeMs: number;
+  snapTargetsMs: readonly number[];
+  pxPerMs: number;
+  thresholdPx?: number;
+}): TrimHandleResult {
+  const {
+    edge,
+    clip,
+    trackClips,
+    isSourceBounded,
+    assetDurationMs,
+    desiredEdgeMs,
+    snapTargetsMs,
+    pxPerMs,
+    thresholdPx = DEFAULT_SNAP_THRESHOLD_PX,
+  } = params;
+
+  const originalEnd = clip.startTime + clip.duration;
+
+  // Tìm mốc snap gần nhất cho mép đang kéo
+  let snappedEdgeMs = Math.max(0, Math.round(desiredEdgeMs));
+  let bestDistancePx = thresholdPx;
+  let guideMs: number | null = null;
+
+  for (const target of snapTargetsMs) {
+    const distPx = Math.abs(msToPx(snappedEdgeMs - target, pxPerMs));
+    if (distPx < bestDistancePx) {
+      bestDistancePx = distPx;
+      snappedEdgeMs = Math.max(0, target);
+      guideMs = target;
+    }
+  }
+
+  if (edge === "left") {
+    // Biên trái tối thiểu từ clip đứng ngay trước trên cùng track
+    let minStartByNeighbor = 0;
+    for (const other of trackClips) {
+      if (other.id === clip.id) continue;
+      const otherEnd = other.startTime + other.duration;
+      if (otherEnd <= clip.startTime && otherEnd > minStartByNeighbor) {
+        minStartByNeighbor = otherEnd;
+      }
+    }
+
+    // Biên trái tối thiểu từ nguồn (trimStart >= 0)
+    const minStartBySource = isSourceBounded
+      ? clip.startTime - Math.floor(clip.trimStart / clip.speed)
+      : 0;
+
+    const minStart = Math.max(0, minStartByNeighbor, minStartBySource);
+    const maxStart = originalEnd - MIN_CLIP_DURATION_MS;
+    const clampedStart = Math.max(minStart, Math.min(maxStart, snappedEdgeMs));
+    const nextDuration = Math.max(MIN_CLIP_DURATION_MS, originalEnd - clampedStart);
+
+    const deltaStart = clampedStart - clip.startTime;
+    const nextTrimStart = isSourceBounded
+      ? Math.max(0, clip.trimStart + Math.round(deltaStart * clip.speed))
+      : 0;
+    const nextTrimEnd = isSourceBounded
+      ? Math.max(nextTrimStart + Math.floor(nextDuration * clip.speed), clip.trimEnd)
+      : Math.max(1, Math.round(nextDuration * clip.speed));
+
+    return {
+      startTime: clampedStart,
+      duration: nextDuration,
+      trimStart: nextTrimStart,
+      trimEnd:
+        assetDurationMs !== undefined
+          ? Math.min(assetDurationMs, nextTrimEnd)
+          : nextTrimEnd,
+      guideMs: clampedStart === snappedEdgeMs ? guideMs : null,
+    };
+  }
+
+  // edge === "right"
+  let maxEndByNeighbor = Number.POSITIVE_INFINITY;
+  for (const other of trackClips) {
+    if (other.id === clip.id) continue;
+    if (other.startTime >= originalEnd && other.startTime < maxEndByNeighbor) {
+      maxEndByNeighbor = other.startTime;
+    }
+  }
+
+  const maxEndBySource =
+    isSourceBounded && assetDurationMs !== undefined
+      ? clip.startTime +
+        Math.floor(Math.max(0, assetDurationMs - clip.trimStart) / clip.speed)
+      : Number.POSITIVE_INFINITY;
+
+  const minEnd = clip.startTime + MIN_CLIP_DURATION_MS;
+  const maxEnd = Math.max(minEnd, Math.min(maxEndByNeighbor, maxEndBySource));
+  const clampedEnd = Math.max(minEnd, Math.min(maxEnd, snappedEdgeMs));
+  const nextDuration = Math.max(MIN_CLIP_DURATION_MS, clampedEnd - clip.startTime);
+
+  const rawTrimEnd =
+    clip.trimStart + Math.max(1, Math.round(nextDuration * clip.speed));
+  const nextTrimEnd =
+    isSourceBounded && assetDurationMs !== undefined
+      ? Math.min(assetDurationMs, rawTrimEnd)
+      : rawTrimEnd;
+
+  return {
+    startTime: clip.startTime,
+    duration: nextDuration,
+    trimStart: clip.trimStart,
+    trimEnd: Math.max(clip.trimStart + 1, nextTrimEnd),
+    guideMs: clampedEnd === snappedEdgeMs ? guideMs : null,
+  };
+}

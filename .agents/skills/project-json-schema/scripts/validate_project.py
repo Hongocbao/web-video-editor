@@ -7,7 +7,8 @@ import sys
 TRACK_TYPES = {"video", "audio", "text"}
 ASSET_TYPES = {"video", "audio", "image"}
 ASPECT_RATIOS = {"16:9", "9:16", "1:1"}
-EFFECTS = {"brightness", "contrast", "saturation", "blur", "fadeIn", "fadeOut"}
+TRANSITION_TYPES = {"none", "fade", "slideLeft", "zoomIn"}
+EFFECTS = {"brightness", "contrast", "saturation", "blur", "fadeIn", "fadeOut", "chromaKey"}
 
 
 def is_int(v):
@@ -116,6 +117,17 @@ def validate(p):
                         errs.append(f"clip {cid}: assetId '{aid}' không tồn tại")
                     elif a.get("duration") and is_int(trim_end) and trim_end > a["duration"]:
                         errs.append(f"clip {cid}: trimEnd vượt quá độ dài file nguồn")
+
+            for tr_key in ("transitionIn", "transitionOut"):
+                tr = c.get(tr_key)
+                if tr is not None:
+                    if not isinstance(tr, dict):
+                        errs.append(f"clip {cid}: {tr_key} phải là object")
+                    else:
+                        if tr.get("type", "none") not in TRANSITION_TYPES:
+                            errs.append(f"clip {cid}: {tr_key}.type không hợp lệ")
+                        if not is_int(tr.get("durationMs", 0)) or tr.get("durationMs", 0) < 0:
+                            errs.append(f"clip {cid}: {tr_key}.durationMs phải là số nguyên >= 0")
 
             for e in c.get("effects", []):
                 if e.get("type") not in EFFECTS:

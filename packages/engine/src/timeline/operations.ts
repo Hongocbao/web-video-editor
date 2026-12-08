@@ -1,9 +1,12 @@
 import {
   ASPECT_RATIO_DIMENSIONS,
+  ChromaKeyConfigSchema,
   ProjectJSONSchema,
   type AspectRatio,
   type Asset,
+  type ChromaKeyConfig,
   type Clip,
+  type ClipTransition,
   type ProjectJSON,
   type TextStyle,
   type Track,
@@ -663,4 +666,84 @@ export function setClipTextStyle(
       ...stylePatch,
     },
   });
+}
+
+export const DEFAULT_CHROMA_KEY: ChromaKeyConfig = {
+  enabled: false,
+  color: "#00ff00",
+  similarity: 0.28,
+  smoothness: 0.12,
+};
+
+export function getClipChromaKey(clip: Clip): ChromaKeyConfig {
+  const effect = clip.effects.find((e) => e.type === "chromaKey");
+  if (!effect) {
+    return { ...DEFAULT_CHROMA_KEY };
+  }
+  const parsed = ChromaKeyConfigSchema.safeParse(effect.params);
+  if (parsed.success) {
+    return parsed.data;
+  }
+  return { ...DEFAULT_CHROMA_KEY };
+}
+
+export function setClipChromaKey(
+  project: ProjectJSON,
+  clipId: string,
+  patch: Partial<ChromaKeyConfig>,
+): ProjectJSON {
+  const location = findClipLocation(project, clipId);
+  if (!location || location.track.locked || location.track.type !== "video") {
+    return project;
+  }
+
+  const current = getClipChromaKey(location.clip);
+  const next = ChromaKeyConfigSchema.parse({
+    ...current,
+    ...patch,
+  });
+
+  const remaining = location.clip.effects.filter((e) => e.type !== "chromaKey");
+  const nextEffects = [
+    ...remaining,
+    {
+      type: "chromaKey" as const,
+      params: { ...next },
+    },
+  ];
+
+  return updateClip(project, clipId, { effects: nextEffects });
+}
+
+export function setClipTransition(
+  project: ProjectJSON,
+  clipId: string,
+  edge: "in" | "out",
+  transition: ClipTransition,
+): ProjectJSON {
+  const location = findClipLocation(project, clipId);
+  if (!location || location.track.locked) {
+    return project;
+  }
+
+  const safeDuration = Math.max(
+    0,
+    Math.min(
+      5000,
+      Math.min(Math.round(transition.durationMs), location.clip.duration),
+    ),
+  );
+
+  const normalized: ClipTransition =
+    transition.type === "none"
+      ? { type: "none", durationMs: 0 }
+      : { type: transition.type, durationMs: Math.max(100, safeDuration) };
+
+  return updateClip(
+    project,
+    clipId,
+    edge === "in"
+      ? { transitionIn: normalized }
+      : { transitionOut: normalized },
+  );
 }

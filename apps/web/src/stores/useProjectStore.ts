@@ -12,9 +12,11 @@ import {
   findNextAvailableStartTime,
   moveClip as moveClipOp,
   resetClipFilters as resetClipFiltersOp,
+  setClipChromaKey as setClipChromaKeyOp,
   setClipFilter as setClipFilterOp,
   setClipSpeed as setClipSpeedOp,
   setClipTextStyle as setClipTextStyleOp,
+  setClipTransition as setClipTransitionOp,
   setClipVolume as setClipVolumeOp,
   setProjectAspectRatio as setProjectAspectRatioOp,
   setProjectName as setProjectNameOp,
@@ -31,7 +33,9 @@ import {
   parseProjectJSON,
   type AspectRatio,
   type Asset,
+  type ChromaKeyConfig,
   type Clip,
+  type ClipTransition,
   type ProjectJSON,
   type TextStyle,
 } from "@video-editor/schema";
@@ -82,6 +86,12 @@ export interface ProjectStoreState extends ProjectHistorySlice {
     value: number,
   ) => void;
   resetClipFilters: (clipId: string) => void;
+  setClipChromaKey: (clipId: string, patch: Partial<ChromaKeyConfig>) => void;
+  setClipTransition: (
+    clipId: string,
+    edge: "in" | "out",
+    transition: ClipTransition,
+  ) => void;
   setClipTextStyle: (clipId: string, stylePatch: Partial<TextStyle>) => void;
   setTrackMuted: (trackId: string, muted: boolean) => void;
   setTrackLocked: (trackId: string, locked: boolean) => void;
@@ -281,6 +291,18 @@ export const useProjectStore = create<ProjectStoreState>()(
       resetClipFilters: (clipId) =>
         set((state) => {
           const next = resetClipFiltersOp(state.project, clipId);
+          return next === state.project ? state : { project: next };
+        }),
+
+      setClipChromaKey: (clipId, patch) =>
+        set((state) => {
+          const next = setClipChromaKeyOp(state.project, clipId, patch);
+          return next === state.project ? state : { project: next };
+        }),
+
+      setClipTransition: (clipId, edge, transition) =>
+        set((state) => {
+          const next = setClipTransitionOp(state.project, clipId, edge, transition);
           return next === state.project ? state : { project: next };
         }),
 

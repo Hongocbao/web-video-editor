@@ -17,16 +17,19 @@ import {
   findSnapPosition,
   formatRulerLabel,
   formatTimecode,
+  getClipChromaKey,
   getProjectDuration,
   getRulerStepMs,
   msToPx,
   pxToMs,
   resolveNonOverlappingStartTime,
+  resolveTrimHandleBounds,
 } from "@video-editor/engine";
 import { useProjectStore } from "@/stores";
 import { ASSET_DRAG_MIME } from "@/components/BottomToolBar";
 
-interface ActiveDragState {
+interface ActiveMoveState {
+  mode: "move";
   clipId: string;
   trackId: string;
   initialStartTime: number;
@@ -36,10 +39,25 @@ interface ActiveDragState {
   guideMs: number | null;
 }
 
-const CLIP_THEME: Record<
-  TrackType,
-  { idle: string; selected: string }
-> = {
+interface ActiveTrimState {
+  mode: "trim";
+  edge: "left" | "right";
+  clipId: string;
+  trackId: string;
+  initialClip: Clip;
+  startTime: number;
+  duration: number;
+  trimStart: number;
+  trimEnd: number;
+  isSourceBounded: boolean;
+  assetDurationMs?: number;
+  pointerStartX: number;
+  guideMs: number | null;
+}
+
+type ClipInteractionState = ActiveMoveState | ActiveTrimState;
+
+const CLIP_THEME: Record<TrackType, { idle: string; selected: string }> = {
   video: {
     idle: "bg-[#252238] border-[#423b66] text-[#b8acee] hover:border-[#5b528c]",
     selected:
@@ -68,24 +86,28 @@ export function TimelinePanel() {
   const setIsPlaying = useProjectStore((s) => s.setIsPlaying);
   const addClipFromAsset = useProjectStore((s) => s.addClipFromAsset);
   const moveClip = useProjectStore((s) => s.moveClip);
+  const trimClip = useProjectStore((s) => s.trimClip);
   const setTrackMuted = useProjectStore((s) => s.setTrackMuted);
   const setTrackLocked = useProjectStore((s) => s.setTrackLocked);
   const zoomIn = useProjectStore((s) => s.zoomIn);
   const zoomOut = useProjectStore((s) => s.zoomOut);
 
   const lanesRef = useRef<HTMLDivElement | null>(null);
-  const [dragState, setDragState] = useState<ActiveDragState | null>(null);
+  const [interaction, setInteraction] = useState<ClipInteractionState | null>(null);
   const [isScrubbing, setIsScrubbing] = useState(false);
   const [dropHoverTrackId, setDropHoverTrackId] = useState<string | null>(null);
 
   const projectDuration = useMemo(() => getProjectDuration(project), [project]);
 
   const timelineEndMs = useMemo(() => {
-    const dragEnd = dragState
-      ? dragState.currentStartTime + dragState.duration
-      : 0;
-    return Math.max(90000, projectDuration, dragEnd);
-  }, [projectDuration, dragState]);
+    let activeEnd = 0;
+    if (interaction?.mode === "move") {
+      activeEnd = interaction.currentStartTime + interaction.duration;
+    } else if (interaction?.mode === "trim") {
+      activeEnd = interaction.startTime + interaction.duration;
+    }
+    return Math.max(90000, projectDuration, activeEnd);
+  }, [projectDuration, interaction]);
 
   const rulerStepMs = useMemo(() => getRulerStepMs(pxPerMs, 160), [pxPerMs]);
 
@@ -100,7 +122,6 @@ export function TimelinePanel() {
     return ticks;
   }, [timelineEndMs, rulerStepMs]);
 
-  // Chiều rộng đường timeline (thêm nhẹ đệm bên phải để mốc cuối cùng dễ nhìn & kéo)
   const timelineWidthPx = useMemo(
     () => Math.ceil(msToPx(timelineEndMs, pxPerMs)) + 36,
     [timelineEndMs, pxPerMs],
@@ -141,7 +162,7 @@ export function TimelinePanel() {
     setIsScrubbing(false);
   };
 
-  // Kéo thả clip mượt ở 60fps, chỉ commit vào Zustand 1 lần khi thả chuột (1 bước undo)
+  // Kéo thân clip để di chuyển (1 bước undo khi thả chuột)
   const handleClipPointerDown = (
     e: ReactPointerEvent<HTMLDivElement>,
     track: Track,
@@ -150,11 +171,11 @@ export function TimelinePanel() {
     if (e.button !== 0) return;
     e.stopPropagation();
     selectClip(clip.id);
-
     if (track.locked) return;
 
     e.currentTarget.setPointerCapture(e.pointerId);
-    setDragState({
+    setInteraction({
+      mode: "move",
       clipId: clip.id,
       trackId: track.id,
       initialStartTime: clip.startTime,
@@ -170,22 +191,24 @@ export function TimelinePanel() {
     track: Track,
     clipId: string,
   ) => {
-    if (!dragState || dragState.clipId !== clipId) return;
+    if (
+      !interaction ||
+      interaction.mode !== "move" ||
+      interaction.clipId !== clipId
+    ) {
+      return;
+    }
 
-    const deltaPx = e.clientX - dragState.pointerStartX;
+    const deltaPx = e.clientX - interaction.pointerStartX;
     const rawStartMs = Math.max(
       0,
-      dragState.initialStartTime + pxToMs(deltaPx, pxPerMs),
+      interaction.initialStartTime + pxToMs(deltaPx, pxPerMs),
     );
 
-    const snapTargets = collectSnapTargets(
-      project,
-      currentTime,
-      dragState.clipId,
-    );
+    const snapTargets = collectSnapTargets(project, currentTime, interaction.clipId);
     const { snappedStartMs, guideMs } = findSnapPosition(
       rawStartMs,
-      dragState.duration,
+      interaction.duration,
       snapTargets,
       pxPerMs,
       DEFAULT_SNAP_THRESHOLD_PX,
@@ -193,41 +216,153 @@ export function TimelinePanel() {
 
     const resolvedStartMs = resolveNonOverlappingStartTime(
       track.clips,
-      dragState.clipId,
+      interaction.clipId,
       snappedStartMs,
-      dragState.duration,
-      dragState.currentStartTime,
+      interaction.duration,
+      interaction.currentStartTime,
     );
 
     const activeGuideMs = resolvedStartMs === snappedStartMs ? guideMs : null;
 
     if (
-      resolvedStartMs !== dragState.currentStartTime ||
-      activeGuideMs !== dragState.guideMs
+      resolvedStartMs !== interaction.currentStartTime ||
+      activeGuideMs !== interaction.guideMs
     ) {
-      setDragState((prev) =>
-        prev
+      setInteraction((prev) =>
+        prev && prev.mode === "move"
           ? {
               ...prev,
               currentStartTime: resolvedStartMs,
               guideMs: activeGuideMs,
             }
-          : null,
+          : prev,
       );
     }
   };
 
-  const finishClipDrag = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (!dragState) return;
+  const finishClipMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!interaction || interaction.mode !== "move") return;
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
 
-    const { clipId, trackId, initialStartTime, currentStartTime } = dragState;
-    setDragState(null);
+    const { clipId, trackId, initialStartTime, currentStartTime } = interaction;
+    setInteraction(null);
 
     if (currentStartTime !== initialStartTime) {
       moveClip(clipId, trackId, currentStartTime);
+    }
+  };
+
+  // Kéo tay nắm Trim trái / phải (chỉnh trimStart / trimEnd / duration, snap < 8px, 1 bước undo khi thả)
+  const handleTrimPointerDown = (
+    e: ReactPointerEvent<HTMLDivElement>,
+    track: Track,
+    clip: Clip,
+    edge: "left" | "right",
+  ) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    selectClip(clip.id);
+    if (track.locked) return;
+
+    const asset = clip.assetId
+      ? project.assets.find((a) => a.id === clip.assetId)
+      : undefined;
+    const isSourceBounded =
+      track.type === "audio" ||
+      (track.type === "video" && asset?.type !== "image");
+
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setInteraction({
+      mode: "trim",
+      edge,
+      clipId: clip.id,
+      trackId: track.id,
+      initialClip: clip,
+      startTime: clip.startTime,
+      duration: clip.duration,
+      trimStart: clip.trimStart,
+      trimEnd: clip.trimEnd,
+      isSourceBounded,
+      assetDurationMs: asset?.duration,
+      pointerStartX: e.clientX,
+      guideMs: null,
+    });
+  };
+
+  const handleTrimPointerMove = (
+    e: ReactPointerEvent<HTMLDivElement>,
+    track: Track,
+    clipId: string,
+  ) => {
+    if (
+      !interaction ||
+      interaction.mode !== "trim" ||
+      interaction.clipId !== clipId
+    ) {
+      return;
+    }
+
+    const deltaPx = e.clientX - interaction.pointerStartX;
+    const deltaMs = pxToMs(deltaPx, pxPerMs);
+    const { initialClip, edge, isSourceBounded, assetDurationMs } = interaction;
+
+    const desiredEdgeMs =
+      edge === "left"
+        ? initialClip.startTime + deltaMs
+        : initialClip.startTime + initialClip.duration + deltaMs;
+
+    const snapTargets = collectSnapTargets(project, currentTime, clipId);
+    const resolved = resolveTrimHandleBounds({
+      edge,
+      clip: initialClip,
+      trackClips: track.clips,
+      isSourceBounded,
+      assetDurationMs,
+      desiredEdgeMs,
+      snapTargetsMs: snapTargets,
+      pxPerMs,
+      thresholdPx: DEFAULT_SNAP_THRESHOLD_PX,
+    });
+
+    if (
+      resolved.startTime !== interaction.startTime ||
+      resolved.duration !== interaction.duration ||
+      resolved.guideMs !== interaction.guideMs
+    ) {
+      setInteraction((prev) =>
+        prev && prev.mode === "trim"
+          ? {
+              ...prev,
+              startTime: resolved.startTime,
+              duration: resolved.duration,
+              trimStart: resolved.trimStart,
+              trimEnd: resolved.trimEnd,
+              guideMs: resolved.guideMs,
+            }
+          : prev,
+      );
+    }
+  };
+
+  const finishClipTrim = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!interaction || interaction.mode !== "trim") return;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+
+    const { clipId, initialClip, startTime, duration, trimStart, trimEnd } =
+      interaction;
+    setInteraction(null);
+
+    if (
+      startTime !== initialClip.startTime ||
+      duration !== initialClip.duration ||
+      trimStart !== initialClip.trimStart ||
+      trimEnd !== initialClip.trimEnd
+    ) {
+      trimClip(clipId, { startTime, duration, trimStart, trimEnd });
     }
   };
 
@@ -272,7 +407,10 @@ export function TimelinePanel() {
 
       const lanesEl = lanesRef.current;
       const dropMs = lanesEl
-        ? Math.max(0, pxToMs(e.clientX - lanesEl.getBoundingClientRect().left, pxPerMs))
+        ? Math.max(
+            0,
+            pxToMs(e.clientX - lanesEl.getBoundingClientRect().left, pxPerMs),
+          )
         : currentTime;
 
       addClipFromAsset(asset, dropMs, track.id);
@@ -283,8 +421,8 @@ export function TimelinePanel() {
 
   const playheadX = msToPx(currentTime, pxPerMs);
   const snapGuideX =
-    dragState?.guideMs !== null && dragState?.guideMs !== undefined
-      ? msToPx(dragState.guideMs, pxPerMs)
+    interaction?.guideMs !== null && interaction?.guideMs !== undefined
+      ? msToPx(interaction.guideMs, pxPerMs)
       : null;
 
   return (
@@ -296,7 +434,6 @@ export function TimelinePanel() {
       <div className="flex">
         {/* Cột nhãn track cố định bên trái */}
         <div className="w-[76px] shrink-0 pr-2">
-          {/* Khoảng trống khớp chiều cao thước đo thời gian */}
           <div className="h-6" aria-hidden="true" />
 
           <div className="flex flex-col gap-1.5">
@@ -320,7 +457,9 @@ export function TimelinePanel() {
                     }
                     title={track.muted ? "Bỏ tắt" : "Tắt track"}
                     className={`rounded p-0.5 transition-colors hover:bg-zinc-800 ${
-                      track.muted ? "text-amber-400 opacity-100" : "text-zinc-500 hover:text-zinc-200"
+                      track.muted
+                        ? "text-amber-400 opacity-100"
+                        : "text-zinc-500 hover:text-zinc-200"
                     }`}
                   >
                     {track.muted ? (
@@ -339,7 +478,9 @@ export function TimelinePanel() {
                     }
                     title={track.locked ? "Mở khóa track" : "Khóa track"}
                     className={`rounded p-0.5 transition-colors hover:bg-zinc-800 ${
-                      track.locked ? "text-rose-400 opacity-100" : "text-zinc-500 hover:text-zinc-200"
+                      track.locked
+                        ? "text-rose-400 opacity-100"
+                        : "text-zinc-500 hover:text-zinc-200"
                     }`}
                   >
                     {track.locked ? (
@@ -364,7 +505,7 @@ export function TimelinePanel() {
             className="relative"
             style={{ width: `${timelineWidthPx}px`, minWidth: "100%" }}
           >
-            {/* Thước đo thời gian (click hoặc kéo để tua playhead) */}
+            {/* Thước đo thời gian */}
             <div
               role="slider"
               tabIndex={0}
@@ -433,26 +574,41 @@ export function TimelinePanel() {
                     } ${track.muted ? "opacity-45" : ""}`}
                   >
                     {track.clips.map((clip) => {
-                      const isDraggingThis = dragState?.clipId === clip.id;
-                      const effectiveStart = isDraggingThis
-                        ? dragState.currentStartTime
-                        : clip.startTime;
+                      const isInteractingThis = interaction?.clipId === clip.id;
+                      const effectiveStart =
+                        isInteractingThis && interaction.mode === "move"
+                          ? interaction.currentStartTime
+                          : isInteractingThis && interaction.mode === "trim"
+                            ? interaction.startTime
+                            : clip.startTime;
+                      const effectiveDuration =
+                        isInteractingThis && interaction.mode === "trim"
+                          ? interaction.duration
+                          : clip.duration;
+
                       const isSelected = selectedClipId === clip.id;
                       const leftPx = msToPx(effectiveStart, pxPerMs);
                       const widthPx = Math.max(
                         24,
-                        msToPx(clip.duration, pxPerMs),
+                        msToPx(effectiveDuration, pxPerMs),
                       );
                       const displayLabel =
                         clip.name ??
                         (track.type === "text" ? clip.textContent : clip.id);
+
+                      const hasTrIn =
+                        clip.transitionIn && clip.transitionIn.type !== "none";
+                      const hasTrOut =
+                        clip.transitionOut && clip.transitionOut.type !== "none";
+                      const hasChroma =
+                        track.type === "video" && getClipChromaKey(clip).enabled;
 
                       return (
                         <div
                           key={clip.id}
                           role="button"
                           tabIndex={0}
-                          aria-label={`${track.name}: ${displayLabel}, từ ${formatTimecode(effectiveStart)} đến ${formatTimecode(effectiveStart + clip.duration)}`}
+                          aria-label={`${track.name}: ${displayLabel}, từ ${formatTimecode(effectiveStart)} đến ${formatTimecode(effectiveStart + effectiveDuration)}`}
                           aria-pressed={isSelected}
                           onPointerDown={(e) =>
                             handleClipPointerDown(e, track, clip)
@@ -460,8 +616,8 @@ export function TimelinePanel() {
                           onPointerMove={(e) =>
                             handleClipPointerMove(e, track, clip.id)
                           }
-                          onPointerUp={finishClipDrag}
-                          onPointerCancel={finishClipDrag}
+                          onPointerUp={finishClipMove}
+                          onPointerCancel={finishClipMove}
                           onClick={(e) => e.stopPropagation()}
                           onKeyDown={(e) => {
                             if (e.key === "Enter" || e.key === " ") {
@@ -473,15 +629,98 @@ export function TimelinePanel() {
                             left: `${leftPx}px`,
                             width: `${widthPx}px`,
                           }}
-                          className={`absolute top-0 bottom-0 flex items-center overflow-hidden rounded-md border px-2.5 text-xs font-medium transition-shadow touch-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${
+                          className={`group/clip absolute top-0 bottom-0 flex items-center overflow-hidden rounded-md border px-2.5 text-xs font-medium transition-shadow touch-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${
                             track.locked
                               ? "cursor-not-allowed opacity-75"
-                              : isDraggingThis
+                              : isInteractingThis
                                 ? "z-20 cursor-grabbing shadow-lg shadow-black/50"
                                 : "cursor-grab"
                           } ${isSelected ? theme.selected : theme.idle}`}
                         >
-                          <span className="truncate">{displayLabel}</span>
+                          {/* Tay nắm Trim mép trái */}
+                          {!track.locked && (
+                            <div
+                              role="slider"
+                              aria-label={`Cắt đầu clip ${displayLabel}`}
+                              aria-valuemin={0}
+                              aria-valuemax={effectiveStart + effectiveDuration}
+                              aria-valuenow={effectiveStart}
+                              title="Kéo để cắt / giãn đầu clip (Trim Start)"
+                              onPointerDown={(e) =>
+                                handleTrimPointerDown(e, track, clip, "left")
+                              }
+                              onPointerMove={(e) =>
+                                handleTrimPointerMove(e, track, clip.id)
+                              }
+                              onPointerUp={finishClipTrim}
+                              onPointerCancel={finishClipTrim}
+                              onClick={(e) => e.stopPropagation()}
+                              className={`absolute top-0 bottom-0 left-0 z-10 flex w-2.5 cursor-ew-resize items-center justify-center touch-none transition-colors ${
+                                isSelected
+                                  ? "bg-white/20 hover:bg-white/40"
+                                  : "bg-transparent group-hover/clip:bg-white/15 hover:bg-white/35"
+                              }`}
+                            >
+                              <span
+                                aria-hidden="true"
+                                className="h-4 w-[2px] rounded-full bg-white/70 opacity-0 transition-opacity group-hover/clip:opacity-100"
+                              />
+                            </div>
+                          )}
+
+                          {/* Nội dung nhãn clip + chỉ báo hiệu ứng */}
+                          <div className="flex min-w-0 flex-1 items-center justify-between gap-1.5 px-0.5">
+                            <span className="truncate">{displayLabel}</span>
+                            <div className="flex shrink-0 items-center gap-1">
+                              {hasChroma && (
+                                <span
+                                  title="Đang bật Xóa phông xanh (Chroma Key)"
+                                  className="rounded bg-emerald-500/25 px-1 py-0.5 text-[9px] font-semibold text-emerald-300"
+                                >
+                                  CK
+                                </span>
+                              )}
+                              {(hasTrIn || hasTrOut) && (
+                                <span
+                                  title="Có hiệu ứng chuyển cảnh"
+                                  className="rounded bg-indigo-400/25 px-1 py-0.5 text-[9px] font-semibold text-indigo-200"
+                                >
+                                  FX
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Tay nắm Trim mép phải */}
+                          {!track.locked && (
+                            <div
+                              role="slider"
+                              aria-label={`Cắt cuối clip ${displayLabel}`}
+                              aria-valuemin={effectiveStart}
+                              aria-valuemax={timelineEndMs}
+                              aria-valuenow={effectiveStart + effectiveDuration}
+                              title="Kéo để cắt / giãn cuối clip (Trim End)"
+                              onPointerDown={(e) =>
+                                handleTrimPointerDown(e, track, clip, "right")
+                              }
+                              onPointerMove={(e) =>
+                                handleTrimPointerMove(e, track, clip.id)
+                              }
+                              onPointerUp={finishClipTrim}
+                              onPointerCancel={finishClipTrim}
+                              onClick={(e) => e.stopPropagation()}
+                              className={`absolute top-0 right-0 bottom-0 z-10 flex w-2.5 cursor-ew-resize items-center justify-center touch-none transition-colors ${
+                                isSelected
+                                  ? "bg-white/20 hover:bg-white/40"
+                                  : "bg-transparent group-hover/clip:bg-white/15 hover:bg-white/35"
+                              }`}
+                            >
+                              <span
+                                aria-hidden="true"
+                                className="h-4 w-[2px] rounded-full bg-white/70 opacity-0 transition-opacity group-hover/clip:opacity-100"
+                              />
+                            </div>
+                          )}
                         </div>
                       );
                     })}
@@ -499,7 +738,7 @@ export function TimelinePanel() {
               )}
             </div>
 
-            {/* Thanh Playhead màu đỏ (kéo trực tiếp được) */}
+            {/* Thanh Playhead màu đỏ */}
             <div
               role="presentation"
               onPointerDown={handleScrubPointerDown}
@@ -511,16 +750,14 @@ export function TimelinePanel() {
               title={`Playhead: ${formatTimecode(currentTime)} (kéo để tua)`}
               className="group absolute top-3 -bottom-1 z-30 -ml-2 flex w-4 cursor-ew-resize justify-center touch-none"
             >
-              {/* Đầu nắm đỏ nhỏ trên thước */}
               <span
                 aria-hidden="true"
                 className={`absolute top-0 h-2.5 w-2.5 rounded-full bg-red-500 shadow-xs transition-opacity ${
                   isScrubbing
-                    ? "opacity-100 scale-110"
+                    ? "scale-110 opacity-100"
                     : "opacity-0 group-hover:opacity-100"
                 }`}
               />
-              {/* Đường kẻ dọc màu đỏ xuyên qua 3 track */}
               <span
                 aria-hidden="true"
                 className="h-full w-[1.5px] bg-red-500 shadow-[0_0_6px_rgba(239,68,68,0.5)]"

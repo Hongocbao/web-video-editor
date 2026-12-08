@@ -1,7 +1,16 @@
 "use client";
 
 import { useState, type KeyboardEvent } from "react";
-import { Download, Film, Monitor, Smartphone, Square } from "lucide-react";
+import {
+  Check,
+  Download,
+  Film,
+  Loader2,
+  Monitor,
+  RotateCcw,
+  Smartphone,
+  Square,
+} from "lucide-react";
 import type { AspectRatio } from "@video-editor/schema";
 import { useProjectStore } from "@/stores";
 
@@ -16,11 +25,19 @@ const ASPECT_RATIO_OPTIONS: ReadonlyArray<{
   { value: "1:1", label: "1:1", title: "Khung vuông 1:1 (1080x1080)", Icon: Square },
 ];
 
+export type AutosaveStatus = "idle" | "saving" | "saved" | "error";
+
 interface EditorHeaderProps {
+  autosaveStatus: AutosaveStatus;
+  onResetDraft: () => void;
   onExportClick: () => void;
 }
 
-export function EditorHeader({ onExportClick }: EditorHeaderProps) {
+export function EditorHeader({
+  autosaveStatus,
+  onResetDraft,
+  onExportClick,
+}: EditorHeaderProps) {
   const projectName = useProjectStore((s) => s.project.name);
   const aspectRatio = useProjectStore((s) => s.project.aspectRatio);
   const setProjectName = useProjectStore((s) => s.setProjectName);
@@ -53,8 +70,8 @@ export function EditorHeader({ onExportClick }: EditorHeaderProps) {
 
   return (
     <header className="flex flex-wrap items-center justify-between gap-3 pb-3">
-      {/* Left: Icon + Editable Project Name */}
-      <div className="flex items-center gap-2.5 min-w-0">
+      {/* Left: Icon + Editable Project Name + Autosave badge */}
+      <div className="flex items-center gap-2 min-w-0">
         <span
           className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-zinc-300"
           aria-hidden="true"
@@ -71,7 +88,7 @@ export function EditorHeader({ onExportClick }: EditorHeaderProps) {
             onKeyDown={handleNameKeyDown}
             autoFocus
             aria-label="Tên dự án"
-            className="h-8 w-52 rounded-md border border-zinc-600 bg-zinc-900 px-2.5 text-sm font-medium text-zinc-100 outline-none focus:border-indigo-400"
+            className="h-8 w-48 rounded-md border border-zinc-600 bg-zinc-900 px-2.5 text-sm font-medium text-zinc-100 outline-none focus:border-indigo-400"
           />
         ) : (
           <button
@@ -83,10 +100,44 @@ export function EditorHeader({ onExportClick }: EditorHeaderProps) {
             {projectName}
           </button>
         )}
+
+        {autosaveStatus !== "idle" && (
+          <span
+            aria-live="polite"
+            className="hidden sm:inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900/70 px-2 py-0.5 text-[11px] text-zinc-400"
+          >
+            {autosaveStatus === "saving" && (
+              <>
+                <Loader2 className="h-3 w-3 animate-spin text-indigo-400" aria-hidden="true" />
+                <span>Đang lưu...</span>
+              </>
+            )}
+            {autosaveStatus === "saved" && (
+              <>
+                <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+                <span>Đã lưu nháp</span>
+              </>
+            )}
+            {autosaveStatus === "error" && (
+              <span className="text-amber-400">Chưa lưu được</span>
+            )}
+          </span>
+        )}
       </div>
 
-      {/* Right: Aspect Ratio Selector + Export Button */}
-      <div className="flex items-center gap-2.5">
+      {/* Right: Reset Draft + Aspect Ratio Selector + Export Button */}
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={onResetDraft}
+          title="Dự án mới / Xóa bản nháp lưu trong trình duyệt"
+          aria-label="Dự án mới / Xóa bản nháp"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#161619] px-2.5 py-1.5 text-xs font-medium text-zinc-300 transition-colors hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+        >
+          <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+          <span className="hidden md:inline">Dự án mới</span>
+        </button>
+
         <div
           role="group"
           aria-label="Chọn tỷ lệ khung hình"

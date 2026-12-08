@@ -1,6 +1,139 @@
-import type { Clip, ProjectJSON } from "@video-editor/schema";
-import { getClipFilterValues } from "../timeline/operations";
+import type { ChromaKeyConfig, Clip, ProjectJSON } from "@video-editor/schema";
+import { getClipChromaKey, getClipFilterValues } from "../timeline/operations";
 import { isMockMediaSrc, type MediaCache } from "./media-cache";
+
+// Scratch canvas tái sử dụng cho Chroma Key (không cấp phát mới mỗi frame để tránh giật GC)
+let chromaScratchCanvas: HTMLCanvasElement | null = null;
+let chromaScratchCtx: CanvasRenderingContext2D | null = null;
+
+function getChromaScratch(
+  width: number,
+  height: number,
+): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } | null {
+  if (typeof document === "undefined") return null;
+  if (!chromaScratchCanvas) {
+    chromaScratchCanvas = document.createElement("canvas");
+    chromaScratchCtx = chromaScratchCanvas.getContext("2d", {
+      willReadFrequently: true,
+    });
+  }
+  if (!chromaScratchCtx) return null;
+  if (chromaScratchCanvas.width !== width || chromaScratchCanvas.height !== height) {
+    chromaScratchCanvas.width = width;
+    chromaScratchCanvas.height = height;
+  }
+  return { canvas: chromaScratchCanvas, ctx: chromaScratchCtx };
+}
+
+function hexToRgb(hex: string): [number, number, number] {
+  const clean = hex.replace("#", "");
+  if (clean.length !== 6) return [0, 255, 0];
+  const num = Number.parseInt(clean, 16);
+  if (Number.isNaN(num)) return [0, 255, 0];
+  return [(num >> 16) & 255, (num >> 8) & 255, num & 255];
+}
+
+function rgbToCbCr(r: number, g: number, b: number): [number, number] {
+  const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
+  const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
+  return [cb, cr];
+}
+
+/**
+ * Tách phông xanh (Chroma Key) theo không gian màu YCbCr (khớp thuật toán FFmpeg chromakey),
+ * giảm lem viền xanh (spill) bằng khoảng làm mượt `smoothness`.
+ */
+function applyChromaKeyInPlace(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  config: ChromaKeyConfig,
+): void {
+  const imageData = ctx.getImageData(0, 0, width, height);
+  const data = imageData.data;
+  const [tr, tg, tb] = hexToRgb(config.color);
+  const [targetCb, targetCr] = rgbToCbCr(tr, tg, tb);
+
+  const similarity = Math.max(0.01, config.similarity);
+  const smoothness = Math.max(0, config.smoothness);
+  const upperThreshold = similarity + smoothness;
+
+  for (let i = 0; i < data.length; i += 4) {
+    const a = data[i + 3];
+    if (a === 0) continue;
+
+    const r = data[i];
+    const g = data[i + 1];
+    const b = data[i + 2];
+
+    const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
+    const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
+    const dist = Math.hypot(cb - targetCb, cr - targetCr) / 255;
+
+    if (dist <= similarity) {
+      data[i + 3] = 0;
+    } else if (smoothness > 0 && dist < upperThreshold) {
+      const ratio = (dist - similarity) / smoothness;
+      data[i + 3] = Math.round(a * ratio);
+    }
+  }
+
+  ctx.putImageData(imageData, 0, 0);
+}
+
+function easeOutCubic(t: number): number {
+  const c = Math.max(0, Math.min(1, t));
+  return 1 - (1 - c) * (1 - c) * (1 - c);
+}
+
+interface TransitionFrameAdjust {
+  opacity: number;
+  offsetX: number;
+  scaleMultiplier: number;
+}
+
+function computeTransitionAdjust(
+  clip: Clip,
+  timeMs: number,
+  canvasWidth: number,
+): TransitionFrameAdjust {
+  let opacity = 1;
+  let offsetX = 0;
+  let scaleMultiplier = 1;
+
+  const elapsed = timeMs - clip.startTime;
+  const remaining = clip.startTime + clip.duration - timeMs;
+
+  const trIn = clip.transitionIn;
+  if (trIn && trIn.type !== "none" && trIn.durationMs > 0 && elapsed < trIn.durationMs) {
+    const p = Math.max(0, Math.min(1, elapsed / trIn.durationMs));
+    const eased = easeOutCubic(p);
+    if (trIn.type === "fade") {
+      opacity *= eased;
+    } else if (trIn.type === "slideLeft") {
+      offsetX += canvasWidth * (1 - eased);
+    } else if (trIn.type === "zoomIn") {
+      scaleMultiplier *= 0.78 + 0.22 * eased;
+      opacity *= eased;
+    }
+  }
+
+  const trOut = clip.transitionOut;
+  if (trOut && trOut.type !== "none" && trOut.durationMs > 0 && remaining < trOut.durationMs) {
+    const p = Math.max(0, Math.min(1, 1 - remaining / trOut.durationMs));
+    const eased = easeOutCubic(p);
+    if (trOut.type === "fade") {
+      opacity *= 1 - eased;
+    } else if (trOut.type === "slideLeft") {
+      offsetX -= canvasWidth * eased;
+    } else if (trOut.type === "zoomIn") {
+      scaleMultiplier *= 1 + 0.16 * eased;
+      opacity *= 1 - eased;
+    }
+  }
+
+  return { opacity, offsetX, scaleMultiplier };
+}
 
 function buildCanvasFilterString(clip: Clip): string {
   const { brightness, contrast, saturation } = getClipFilterValues(clip);
@@ -92,7 +225,6 @@ function drawMockVideoPlaceholder(
   ctx.fillStyle = grad;
   ctx.fillRect(-canvasWidth / 2, -canvasHeight / 2, canvasWidth, canvasHeight);
 
-  // Khung viền tinh tế thể hiện cảnh mẫu
   ctx.strokeStyle = "rgba(139, 124, 232, 0.25)";
   ctx.lineWidth = Math.max(1, Math.round(canvasHeight / 360));
   const inset = Math.round(Math.min(canvasWidth, canvasHeight) * 0.05);
@@ -118,13 +250,14 @@ function drawMockVideoPlaceholder(
 }
 
 /**
- * Hàm vẽ lớp chữ dùng chung cho cả Canvas Preview realtime và Export PNG overlay (FFmpeg.wasm).
+ * Hàm vẽ lớp chữ dùng chung cho cả Canvas Preview realtime và Export PNG overlay.
  */
 export function drawTextOverlay(
   ctx: CanvasRenderingContext2D,
   clip: Clip,
   canvasWidth: number,
   canvasHeight: number,
+  timeMs?: number,
 ): void {
   const content = clip.textContent?.trim();
   if (!content) return;
@@ -136,20 +269,23 @@ export function drawTextOverlay(
     align: "center" as const,
   };
 
-  // Quy đổi cỡ chữ tỷ lệ theo chiều cao tham chiếu 1080p để Preview và Export khớp nhau
   const scaleFactor = canvasHeight / 1080;
   const scaledFontSize = Math.max(14, Math.round(style.sizePx * scaleFactor));
   const lineHeight = Math.round(scaledFontSize * 1.32);
 
+  const trAdj =
+    timeMs !== undefined
+      ? computeTransitionAdjust(clip, timeMs, canvasWidth)
+      : { opacity: 1, offsetX: 0, scaleMultiplier: 1 };
+
   ctx.save();
   const transform = clip.transform;
-  const offsetX = (transform?.x ?? 0) * scaleFactor;
+  const offsetX = (transform?.x ?? 0) * scaleFactor + trAdj.offsetX;
   const offsetY = (transform?.y ?? 0) * scaleFactor;
-  const scale = transform?.scale ?? 1;
+  const scale = (transform?.scale ?? 1) * trAdj.scaleMultiplier;
   const rotationRad = ((transform?.rotation ?? 0) * Math.PI) / 180;
-  const opacity = transform?.opacity ?? 1;
+  const opacity = (transform?.opacity ?? 1) * trAdj.opacity;
 
-  // Đặt cụm chữ ở vùng 82% chiều cao (vị trí phụ đề/tiêu đề chuẩn) + offset transform
   const anchorX =
     style.align === "left"
       ? canvasWidth * 0.08
@@ -167,7 +303,6 @@ export function drawTextOverlay(
   ctx.textAlign = style.align;
   ctx.textBaseline = "middle";
 
-  // Ngắt dòng tự động nếu chữ dài hơn 84% chiều rộng khung hình
   const maxTextWidth = canvasWidth * 0.84;
   const rawParagraphs = content.split("\n");
   const lines: string[] = [];
@@ -206,7 +341,6 @@ export function drawTextOverlay(
   const boxY = -boxH / 2;
   const radius = Math.round(scaledFontSize * 0.22);
 
-  // Nền tối bán trong suốt giúp phụ đề dễ đọc trên mọi khung hình
   ctx.fillStyle = style.backgroundColor ?? "rgba(0, 0, 0, 0.64)";
   ctx.beginPath();
   if (typeof ctx.roundRect === "function") {
@@ -226,8 +360,9 @@ export function drawTextOverlay(
 }
 
 /**
- * Hàm compositing dùng chung vẽ đúng 1 khung hình tại timeMs lên Canvas 2D
- * theo thứ tự z của project.tracks (video/ảnh -> chữ/overlay).
+ * Hàm compositing dùng chung vẽ đúng 1 khung hình tại timeMs lên Canvas 2D:
+ * - Thứ tự z của project.tracks (video/ảnh -> chữ/overlay)
+ * - Hỗ trợ transform, bộ lọc màu, chuyển cảnh (fade / slideLeft / zoomIn) và Chroma Key realtime
  */
 export function renderFrame(
   project: ProjectJSON,
@@ -239,7 +374,6 @@ export function renderFrame(
   const height = ctx.canvas.height;
   if (width <= 0 || height <= 0) return;
 
-  // Nền đen chuẩn
   ctx.save();
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.globalAlpha = 1;
@@ -260,19 +394,24 @@ export function renderFrame(
     if (!activeClip) continue;
 
     if (track.type === "text") {
-      drawTextOverlay(ctx, activeClip, width, height);
+      drawTextOverlay(ctx, activeClip, width, height, timeMs);
       continue;
     }
 
-    // Video hoặc Image clip
+    const trAdj = computeTransitionAdjust(activeClip, timeMs, width);
+    const chromaKey = getClipChromaKey(activeClip);
+
     ctx.save();
     const transform = activeClip.transform;
-    const tx = (transform?.x ?? 0) * scaleToCanvas;
+    const tx = (transform?.x ?? 0) * scaleToCanvas + trAdj.offsetX;
     const ty = (transform?.y ?? 0) * scaleToCanvas;
-    const scale = transform?.scale ?? 1;
+    const scale = (transform?.scale ?? 1) * trAdj.scaleMultiplier;
     const rotationRad = ((transform?.rotation ?? 0) * Math.PI) / 180;
 
-    ctx.globalAlpha = computeEffectOpacity(activeClip, timeMs);
+    ctx.globalAlpha = Math.max(
+      0,
+      Math.min(1, computeEffectOpacity(activeClip, timeMs) * trAdj.opacity),
+    );
     ctx.filter = buildCanvasFilterString(activeClip);
     ctx.translate(width / 2 + tx, height / 2 + ty);
     if (rotationRad !== 0) ctx.rotate(rotationRad);
@@ -291,29 +430,55 @@ export function renderFrame(
     const entry = mediaCache.ensureMedia(activeClip.src, kind);
     const el = entry?.element;
 
+    let drawable: CanvasImageSource | null = null;
+    let srcW = 0;
+    let srcH = 0;
+
     if (
       el instanceof HTMLVideoElement &&
       el.readyState >= 2 &&
       el.videoWidth > 0 &&
       el.videoHeight > 0
     ) {
-      drawFittedDrawable(ctx, el, el.videoWidth, el.videoHeight, width, height);
+      drawable = el;
+      srcW = el.videoWidth;
+      srcH = el.videoHeight;
     } else if (
       el instanceof HTMLImageElement &&
       el.complete &&
       el.naturalWidth > 0 &&
       el.naturalHeight > 0
     ) {
-      drawFittedDrawable(
-        ctx,
-        el,
-        el.naturalWidth,
-        el.naturalHeight,
-        width,
-        height,
-      );
+      drawable = el;
+      srcW = el.naturalWidth;
+      srcH = el.naturalHeight;
+    }
+
+    if (drawable && srcW > 0 && srcH > 0) {
+      if (chromaKey.enabled) {
+        const scratch = getChromaScratch(width, height);
+        if (scratch) {
+          scratch.ctx.save();
+          scratch.ctx.setTransform(1, 0, 0, 1, 0, 0);
+          scratch.ctx.clearRect(0, 0, width, height);
+          scratch.ctx.translate(width / 2, height / 2);
+          drawFittedDrawable(scratch.ctx, drawable, srcW, srcH, width, height);
+          scratch.ctx.restore();
+
+          try {
+            applyChromaKeyInPlace(scratch.ctx, width, height, chromaKey);
+            ctx.drawImage(scratch.canvas, -width / 2, -height / 2, width, height);
+          } catch {
+            // Fallback vẽ bình thường nếu nguồn media bị tainted CORS
+            drawFittedDrawable(ctx, drawable, srcW, srcH, width, height);
+          }
+        } else {
+          drawFittedDrawable(ctx, drawable, srcW, srcH, width, height);
+        }
+      } else {
+        drawFittedDrawable(ctx, drawable, srcW, srcH, width, height);
+      }
     } else {
-      // Đang tải frame đầu tiên
       ctx.fillStyle = "#0f0f14";
       ctx.fillRect(-width / 2, -height / 2, width, height);
     }
@@ -324,7 +489,7 @@ export function renderFrame(
 
 /**
  * Render một clip chữ thành ảnh PNG trong suốt (đủ dấu tiếng Việt, khớp 100% Canvas Preview)
- * để FFmpeg.wasm overlay lên video khi xuất MP4.
+ * để FFmpeg.wasm / FFmpeg native overlay lên video khi xuất MP4.
  */
 export async function renderTextClipToPngBytes(
   clip: Clip,

@@ -1,4 +1,5 @@
 export {
+  DEFAULT_CHROMA_KEY,
   addAsset,
   addClip,
   deleteClip,
@@ -6,14 +7,17 @@ export {
   findClipLocation,
   findNextAvailableStartTime,
   findSplittableClipId,
+  getClipChromaKey,
   getClipFilterValues,
   getProjectDuration,
   hasClipOverlap,
   moveClip,
   resetClipFilters,
+  setClipChromaKey,
   setClipFilter,
   setClipSpeed,
   setClipTextStyle,
+  setClipTransition,
   setClipVolume,
   setProjectAspectRatio,
   setProjectName,
@@ -30,6 +34,7 @@ export {
 
 export {
   DEFAULT_SNAP_THRESHOLD_PX,
+  MIN_CLIP_DURATION_MS,
   collectSnapTargets,
   findSnapPosition,
   formatRulerLabel,
@@ -38,5 +43,7 @@ export {
   msToPx,
   pxToMs,
   resolveNonOverlappingStartTime,
+  resolveTrimHandleBounds,
   type SnapResult,
+  type TrimHandleResult,
 } from "./coordinates";

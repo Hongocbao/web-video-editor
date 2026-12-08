@@ -27,8 +27,35 @@ export const EffectTypeSchema = z.enum([
   "blur",
   "fadeIn",
   "fadeOut",
+  "chromaKey",
 ]);
 export type EffectType = z.infer<typeof EffectTypeSchema>;
+
+export const TransitionTypeSchema = z.enum([
+  "none",
+  "fade",
+  "slideLeft",
+  "zoomIn",
+]);
+export type TransitionType = z.infer<typeof TransitionTypeSchema>;
+
+export const ClipTransitionSchema = z.object({
+  type: TransitionTypeSchema.default("none"),
+  /** Thời lượng chuyển cảnh tính bằng số nguyên mili giây (ms) */
+  durationMs: z.number().int().min(0).max(5000).default(500),
+});
+export type ClipTransition = z.infer<typeof ClipTransitionSchema>;
+
+export const ChromaKeyConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  color: z
+    .string()
+    .regex(/^#[0-9a-fA-F]{6}$/, "Màu chromaKey phải là mã hex #RRGGBB")
+    .default("#00ff00"),
+  similarity: z.number().min(0.01).max(1).default(0.28),
+  smoothness: z.number().min(0).max(1).default(0.12),
+});
+export type ChromaKeyConfig = z.infer<typeof ChromaKeyConfigSchema>;
 
 export const TextAlignSchema = z.enum(["left", "center", "right"]);
 export type TextAlign = z.infer<typeof TextAlignSchema>;
@@ -100,6 +127,8 @@ export const ClipSchema = z.object({
   textContent: z.string().optional(),
   textStyle: TextStyleSchema.optional(),
   transform: ClipTransformSchema.optional(),
+  transitionIn: ClipTransitionSchema.optional(),
+  transitionOut: ClipTransitionSchema.optional(),
   effects: z.array(ClipEffectSchema).default([]),
 });
 export type Clip = z.infer<typeof ClipSchema>;

@@ -22,12 +22,13 @@ import {
   Type,
   Upload,
 } from "lucide-react";
-import type { Asset, TextAlign } from "@video-editor/schema";
+import type { Asset, TextAlign, TransitionType } from "@video-editor/schema";
 import {
   browserMediaCache,
   extractMediaMetadata,
   findClipLocation,
   formatTimecode,
+  getClipChromaKey,
   getClipFilterValues,
   isMockMediaSrc,
   type BasicFilterType,
@@ -53,6 +54,17 @@ const TOOL_BUTTONS: ReadonlyArray<{
 
 const SPEED_PRESETS = [0.5, 1, 1.5, 2] as const;
 const TEXT_COLORS = ["#ffffff", "#fde047", "#38bdf8", "#f472b6", "#4ade80"] as const;
+const TRANSITION_OPTIONS: ReadonlyArray<{ value: TransitionType; label: string }> = [
+  { value: "none", label: "Không" },
+  { value: "fade", label: "Mờ dần (Fade)" },
+  { value: "slideLeft", label: "Trượt trái (Slide)" },
+  { value: "zoomIn", label: "Phóng vào (Zoom)" },
+];
+const CHROMA_PRESETS = [
+  { hex: "#00ff00", label: "Phông xanh lá" },
+  { hex: "#00b140", label: "Studio Green" },
+  { hex: "#0000ff", label: "Phông xanh dương" },
+] as const;
 
 export function BottomToolBar() {
   const project = useProjectStore((s) => s.project);
@@ -68,6 +80,8 @@ export function BottomToolBar() {
   const setClipSpeed = useProjectStore((s) => s.setClipSpeed);
   const setClipFilter = useProjectStore((s) => s.setClipFilter);
   const resetClipFilters = useProjectStore((s) => s.resetClipFilters);
+  const setClipChromaKey = useProjectStore((s) => s.setClipChromaKey);
+  const setClipTransition = useProjectStore((s) => s.setClipTransition);
   const setClipTextStyle = useProjectStore((s) => s.setClipTextStyle);
 
   const visualInputRef = useRef<HTMLInputElement | null>(null);
@@ -112,6 +126,14 @@ export function BottomToolBar() {
       selectedLocation
         ? getClipFilterValues(selectedLocation.clip)
         : { brightness: 1, contrast: 1, saturation: 1 },
+    [selectedLocation],
+  );
+
+  const selectedChromaKey = useMemo(
+    () =>
+      selectedLocation
+        ? getClipChromaKey(selectedLocation.clip)
+        : { enabled: false, color: "#00ff00", similarity: 0.28, smoothness: 0.12 },
     [selectedLocation],
   );
 
@@ -548,6 +570,231 @@ export function BottomToolBar() {
                           </div>
                         );
                       })}
+                    </div>
+                  )}
+
+                  {/* Chuyển cảnh (Transitions: In / Out) cho video & chữ */}
+                  {selectedLocation.track.type !== "audio" && (
+                    <div className="grid gap-3 border-t border-zinc-800/80 pt-3 sm:grid-cols-2">
+                      {(
+                        [
+                          {
+                            edge: "in" as const,
+                            label: "Chuyển cảnh vào (Transition In)",
+                            current: selectedLocation.clip.transitionIn ?? {
+                              type: "none" as TransitionType,
+                              durationMs: 500,
+                            },
+                          },
+                          {
+                            edge: "out" as const,
+                            label: "Chuyển cảnh ra (Transition Out)",
+                            current: selectedLocation.clip.transitionOut ?? {
+                              type: "none" as TransitionType,
+                              durationMs: 500,
+                            },
+                          },
+                        ] as const
+                      ).map(({ edge, label, current }) => (
+                        <div
+                          key={edge}
+                          className="space-y-2 rounded-lg border border-zinc-800/80 bg-zinc-900/40 p-2.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-medium text-zinc-200">
+                              {label}
+                            </span>
+                            <select
+                              aria-label={label}
+                              value={current.type}
+                              onChange={(e) => {
+                                const nextType = e.target.value as TransitionType;
+                                setClipTransition(selectedLocation.clip.id, edge, {
+                                  type: nextType,
+                                  durationMs:
+                                    nextType === "none"
+                                      ? 0
+                                      : Math.max(300, current.durationMs || 500),
+                                });
+                              }}
+                              className="h-7 rounded-md border border-zinc-700 bg-zinc-950 px-2 text-[11px] text-zinc-200 outline-none focus:border-indigo-400"
+                            >
+                              {TRANSITION_OPTIONS.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          {current.type !== "none" && (
+                            <div className="space-y-1">
+                              <div className="flex items-center justify-between text-[11px]">
+                                <span className="text-zinc-400">Thời lượng</span>
+                                <span className="font-mono text-zinc-300 tabular-nums">
+                                  {(current.durationMs / 1000).toFixed(1)}s
+                                </span>
+                              </div>
+                              <input
+                                type="range"
+                                min={200}
+                                max={Math.min(2500, selectedLocation.clip.duration)}
+                                step={100}
+                                value={current.durationMs}
+                                onPointerDown={handleSliderPointerDown}
+                                onPointerUp={handleSliderPointerEnd}
+                                onPointerCancel={handleSliderPointerEnd}
+                                onBlur={handleSliderPointerEnd}
+                                onChange={(e) =>
+                                  applyWithGroupedUndo(() =>
+                                    setClipTransition(
+                                      selectedLocation.clip.id,
+                                      edge,
+                                      {
+                                        type: current.type,
+                                        durationMs: Number(e.target.value),
+                                      },
+                                    ),
+                                  )
+                                }
+                                aria-label={`Thời lượng ${label}`}
+                                className="w-full accent-indigo-400"
+                              />
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Xóa phông xanh (Chroma Key) cho clip Video/Ảnh */}
+                  {selectedLocation.track.type === "video" && (
+                    <div className="space-y-2.5 rounded-lg border border-zinc-800/80 bg-zinc-900/40 p-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <span className="font-medium text-zinc-200">
+                            Xóa phông xanh (Chroma Key)
+                          </span>
+                          <p className="text-[11px] text-zinc-500">
+                            Tách nền thời gian thực trên Canvas &amp; đồng bộ FFmpeg
+                          </p>
+                        </div>
+
+                        <label className="inline-flex cursor-pointer items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={selectedChromaKey.enabled}
+                            onChange={(e) =>
+                              setClipChromaKey(selectedLocation.clip.id, {
+                                enabled: e.target.checked,
+                              })
+                            }
+                            aria-label="Bật xóa phông xanh"
+                            className="h-4 w-4 accent-emerald-500"
+                          />
+                          <span className="text-[11px] font-medium text-zinc-300">
+                            {selectedChromaKey.enabled ? "Đang bật" : "Tắt"}
+                          </span>
+                        </label>
+                      </div>
+
+                      {selectedChromaKey.enabled && (
+                        <div className="grid gap-3 pt-1 sm:grid-cols-3">
+                          <div className="space-y-1">
+                            <span className="block text-[11px] text-zinc-300">
+                              Màu cần xóa
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="color"
+                                value={selectedChromaKey.color}
+                                onChange={(e) =>
+                                  setClipChromaKey(selectedLocation.clip.id, {
+                                    color: e.target.value,
+                                  })
+                                }
+                                aria-label="Chọn màu phông cần xóa"
+                                className="h-6 w-8 cursor-pointer rounded border border-zinc-700 bg-transparent"
+                              />
+                              {CHROMA_PRESETS.map((preset) => (
+                                <button
+                                  key={preset.hex}
+                                  type="button"
+                                  title={preset.label}
+                                  aria-label={preset.label}
+                                  onClick={() =>
+                                    setClipChromaKey(selectedLocation.clip.id, {
+                                      color: preset.hex,
+                                    })
+                                  }
+                                  style={{ backgroundColor: preset.hex }}
+                                  className={`h-5 w-5 rounded-full border ${
+                                    selectedChromaKey.color.toLowerCase() === preset.hex
+                                      ? "border-white ring-2 ring-emerald-400"
+                                      : "border-zinc-700"
+                                  }`}
+                                />
+                              ))}
+                            </div>
+                          </div>
+
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between text-[11px]">
+                              <span className="text-zinc-300">Độ nhạy (Similarity)</span>
+                              <span className="font-mono text-zinc-400 tabular-nums">
+                                {Math.round(selectedChromaKey.similarity * 100)}%
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={5}
+                              max={80}
+                              value={Math.round(selectedChromaKey.similarity * 100)}
+                              onPointerDown={handleSliderPointerDown}
+                              onPointerUp={handleSliderPointerEnd}
+                              onPointerCancel={handleSliderPointerEnd}
+                              onBlur={handleSliderPointerEnd}
+                              onChange={(e) =>
+                                applyWithGroupedUndo(() =>
+                                  setClipChromaKey(selectedLocation.clip.id, {
+                                    similarity: Number(e.target.value) / 100,
+                                  }),
+                                )
+                              }
+                              aria-label="Độ nhạy xóa phông"
+                              className="w-full accent-emerald-400"
+                            />
+                          </div>
+
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between text-[11px]">
+                              <span className="text-zinc-300">Làm mượt viền</span>
+                              <span className="font-mono text-zinc-400 tabular-nums">
+                                {Math.round(selectedChromaKey.smoothness * 100)}%
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0}
+                              max={50}
+                              value={Math.round(selectedChromaKey.smoothness * 100)}
+                              onPointerDown={handleSliderPointerDown}
+                              onPointerUp={handleSliderPointerEnd}
+                              onPointerCancel={handleSliderPointerEnd}
+                              onBlur={handleSliderPointerEnd}
+                              onChange={(e) =>
+                                applyWithGroupedUndo(() =>
+                                  setClipChromaKey(selectedLocation.clip.id, {
+                                    smoothness: Number(e.target.value) / 100,
+                                  }),
+                                )
+                              }
+                              aria-label="Làm mượt viền xóa phông"
+                              className="w-full accent-emerald-400"
+                            />
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
                 </>
