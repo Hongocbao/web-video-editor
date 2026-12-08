@@ -7,14 +7,20 @@ import {
 import { browserMediaCache, isMockMediaSrc } from "@video-editor/engine";
 import { getSupabaseClient } from "./supabaseClient";
 
-const MEDIA_BUCKET = "video-media";
-const STORAGE_PREFIX = "supabase://video-media/";
+export const EDITOR_MEDIA_BUCKET = "editor-media";
 
 export interface CloudProjectSummary {
   id: string;
   name: string;
   updatedAt: string;
   createdAt: string;
+}
+
+export interface CloudSaveProgress {
+  stage: "uploading-media" | "saving-project";
+  current: number;
+  total: number;
+  message: string;
 }
 
 function sanitizeFileName(raw: string): string {
@@ -32,11 +38,66 @@ function formatSupabaseError(error: { code?: string; message?: string }): string
   if (
     error.code === "42P01" ||
     msg.includes("Could not find the table") ||
-    msg.includes("relation \"public.projects\" does not exist")
+    msg.includes('relation "public.projects" does not exist')
   ) {
     return "Chưa tạo bảng `public.projects` trên Supabase. Hãy mở Supabase Dashboard -> SQL Editor và chạy file `supabase/schema.sql`.";
   }
+  if (msg.toLowerCase().includes("bucket not found")) {
+    return `Chưa tạo Storage bucket "${EDITOR_MEDIA_BUCKET}". Hãy vào Supabase Dashboard -> Storage -> New bucket đặt tên "${EDITOR_MEDIA_BUCKET}" (hoặc chạy file supabase/schema.sql).`;
+  }
   return msg;
+}
+
+/**
+ * Tách (bucket, objectPath) từ URL Supabase Storage thật hoặc định dạng cũ `supabase://...`
+ * để tải lại file bằng SDK có xác thực (hỗ trợ cả bucket Private lẫn Public).
+ */
+function parseSupabaseStorageRef(
+  src: string,
+): { bucket: string; path: string } | null {
+  if (src.startsWith("supabase://")) {
+    const rest = src.slice("supabase://".length);
+    const slash = rest.indexOf("/");
+    if (slash > 0) {
+      return { bucket: rest.slice(0, slash), path: rest.slice(slash + 1) };
+    }
+    return null;
+  }
+
+  const match = src.match(
+    /\/storage\/v1\/object\/(?:public|authenticated|sign)\/([^/]+)\/(.+?)(?:\?.*)?$/,
+  );
+  if (match) {
+    return {
+      bucket: decodeURIComponent(match[1]),
+      path: decodeURIComponent(match[2]),
+    };
+  }
+
+  return null;
+}
+
+async function resolveBlobFile(
+  src: string,
+  fallbackName: string,
+): Promise<File | null> {
+  const cached = browserMediaCache.getFile(src);
+  if (cached) return cached;
+
+  if (src.startsWith("blob:")) {
+    try {
+      const res = await fetch(src);
+      if (!res.ok) return null;
+      const blob = await res.blob();
+      return new File([blob], fallbackName, {
+        type: blob.type || "application/octet-stream",
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
 }
 
 /**
@@ -73,11 +134,21 @@ export async function listCloudProjects(): Promise<CloudProjectSummary[]> {
 }
 
 /**
- * Lưu ProjectJSON lên Supabase Database (kèm tự động upload media cục bộ lên Storage bucket nếu có).
+ * Lưu ProjectJSON lên Supabase Cloud:
+ * 1. Quét tất cả asset đang dùng `blob:` cục bộ và upload lên bucket `editor-media` theo `{user_id}/{project_id}/...`.
+ * 2. Thay thế `src` trong `ProjectJSON` (cả assets[] và clips[]) bằng URL thật trên Supabase Storage.
+ * 3. Lưu bản ghi đã sạch `blob:` vào bảng `public.projects` kèm `user_id`.
  */
 export async function saveCloudProject(
   project: ProjectJSON,
-): Promise<{ uploadedMediaCount: number; storageWarning: string | null }> {
+  options?: {
+    asNewCopy?: boolean;
+    onProgress?: (update: CloudSaveProgress) => void;
+  },
+): Promise<{
+  savedProjectId: string;
+  uploadedMediaCount: number;
+}> {
   const supabase = getSupabaseClient();
   if (!supabase) {
     throw new Error("Chưa cấu hình biến môi trường Supabase.");
@@ -90,49 +161,81 @@ export async function saveCloudProject(
   }
 
   const validated = ProjectJSONSchema.parse(project);
-  const srcRemap = new Map<string, string>();
+  const targetProjectId = options?.asNewCopy
+    ? `proj_${crypto.randomUUID().slice(0, 10)}`
+    : validated.id;
+
+  const blobAssets = validated.assets.filter(
+    (asset) => !isMockMediaSrc(asset.src) && asset.src.startsWith("blob:"),
+  );
+
+  const assetUrlRemap = new Map<string, string>();
+  const oldSrcUrlRemap = new Map<string, string>();
   let uploadedMediaCount = 0;
-  let storageWarning: string | null = null;
 
-  // Đồng bộ file cục bộ lên Supabase Storage (best-effort — không làm hỏng lưu JSON nếu chưa tạo bucket)
-  for (const asset of validated.assets) {
-    if (isMockMediaSrc(asset.src) || asset.src.startsWith(STORAGE_PREFIX)) {
-      continue;
+  for (let i = 0; i < blobAssets.length; i += 1) {
+    const asset = blobAssets[i];
+    options?.onProgress?.({
+      stage: "uploading-media",
+      current: i + 1,
+      total: blobAssets.length,
+      message: `Đang upload media lên ${EDITOR_MEDIA_BUCKET} (${i + 1}/${blobAssets.length}): ${asset.name}`,
+    });
+
+    const file = await resolveBlobFile(asset.src, asset.name);
+    if (!file) {
+      throw new Error(
+        `Không tìm thấy dữ liệu file cục bộ của "${asset.name}" để upload lên Cloud.`,
+      );
     }
-    const localFile = browserMediaCache.getFile(asset.src);
-    if (!localFile) continue;
 
-    const storagePath = `${user.id}/${validated.id}/${asset.id}_${sanitizeFileName(localFile.name)}`;
+    const storagePath = `${user.id}/${targetProjectId}/${asset.id}_${sanitizeFileName(file.name)}`;
     const { error: uploadErr } = await supabase.storage
-      .from(MEDIA_BUCKET)
-      .upload(storagePath, localFile, {
+      .from(EDITOR_MEDIA_BUCKET)
+      .upload(storagePath, file, {
         upsert: true,
-        contentType: localFile.type || "application/octet-stream",
+        contentType: file.type || "application/octet-stream",
       });
 
     if (uploadErr) {
-      storageWarning =
-        "Đã lưu cấu trúc dự án (ProjectJSON), nhưng chưa upload được file media lên Storage (kiểm tra bucket `video-media` trong supabase/schema.sql).";
-    } else {
-      uploadedMediaCount += 1;
-      srcRemap.set(asset.id, `${STORAGE_PREFIX}${storagePath}`);
+      throw new Error(formatSupabaseError(uploadErr));
     }
+
+    const { data: urlData } = supabase.storage
+      .from(EDITOR_MEDIA_BUCKET)
+      .getPublicUrl(storagePath);
+
+    const cloudUrl = urlData.publicUrl;
+    assetUrlRemap.set(asset.id, cloudUrl);
+    oldSrcUrlRemap.set(asset.src, cloudUrl);
+    uploadedMediaCount += 1;
   }
 
-  const cloudProject: ProjectJSON = {
+  options?.onProgress?.({
+    stage: "saving-project",
+    current: blobAssets.length,
+    total: blobAssets.length,
+    message: "Đang lưu ProjectJSON vào bảng projects trên Supabase...",
+  });
+
+  const cloudProject: ProjectJSON = ProjectJSONSchema.parse({
     ...validated,
+    id: targetProjectId,
     assets: validated.assets.map((asset) => {
-      const cloudSrc = srcRemap.get(asset.id);
-      return cloudSrc ? { ...asset, src: cloudSrc } : asset;
+      const cloudUrl =
+        assetUrlRemap.get(asset.id) ?? oldSrcUrlRemap.get(asset.src);
+      return cloudUrl ? { ...asset, src: cloudUrl } : asset;
     }),
     tracks: validated.tracks.map((track) => ({
       ...track,
       clips: track.clips.map((clip) => {
-        const cloudSrc = clip.assetId ? srcRemap.get(clip.assetId) : undefined;
-        return cloudSrc ? { ...clip, src: cloudSrc } : clip;
+        const cloudUrl =
+          (clip.assetId ? assetUrlRemap.get(clip.assetId) : undefined) ??
+          (clip.src ? oldSrcUrlRemap.get(clip.src) : undefined);
+        return cloudUrl ? { ...clip, src: cloudUrl } : clip;
       }),
     })),
-  };
+  });
 
   const now = new Date().toISOString();
   const { error } = await supabase.from("projects").upsert(
@@ -150,11 +253,15 @@ export async function saveCloudProject(
     throw new Error(formatSupabaseError(error));
   }
 
-  return { uploadedMediaCount, storageWarning };
+  return {
+    savedProjectId: cloudProject.id,
+    uploadedMediaCount,
+  };
 }
 
 /**
- * Tải ProjectJSON từ Supabase về trình duyệt và cấp lại Signed URL / Blob cục bộ cho các file trên Storage.
+ * Tải ProjectJSON từ Supabase về trình duyệt và tải các file trong bucket `editor-media`
+ * thành Blob cục bộ cùng origin (tương thích hoàn toàn với COOP/COEP, Chroma Key & FFmpeg.wasm).
  */
 export async function loadCloudProject(projectId: string): Promise<ProjectJSON> {
   const supabase = getSupabaseClient();
@@ -176,14 +283,17 @@ export async function loadCloudProject(projectId: string): Promise<ProjectJSON> 
 
   const rawProject = ProjectJSONSchema.parse(data.project_json);
   const resolvedSrcByAssetId = new Map<string, string>();
+  const resolvedSrcByOldSrc = new Map<string, string>();
 
-  // Tải về dạng Blob cục bộ để tương thích tuyệt đối với COOP/COEP + Canvas + FFmpeg.wasm
+  browserMediaCache.dispose();
+
   for (const asset of rawProject.assets) {
-    if (!asset.src.startsWith(STORAGE_PREFIX)) continue;
-    const storagePath = asset.src.slice(STORAGE_PREFIX.length);
+    const ref = parseSupabaseStorageRef(asset.src);
+    if (!ref) continue;
+
     const { data: blobData, error: dlErr } = await supabase.storage
-      .from(MEDIA_BUCKET)
-      .download(storagePath);
+      .from(ref.bucket)
+      .download(ref.path);
 
     if (!dlErr && blobData) {
       const file = new File([blobData], asset.name, {
@@ -198,27 +308,86 @@ export async function loadCloudProject(projectId: string): Promise<ProjectJSON> 
         asset.type === "image" ? objectUrl : undefined,
       );
       resolvedSrcByAssetId.set(asset.id, objectUrl);
+      resolvedSrcByOldSrc.set(asset.src, objectUrl);
     }
   }
 
   const restoredProject: ProjectJSON = {
     ...rawProject,
     assets: rawProject.assets.map((asset) => {
-      const fresh = resolvedSrcByAssetId.get(asset.id);
+      const fresh =
+        resolvedSrcByAssetId.get(asset.id) ?? resolvedSrcByOldSrc.get(asset.src);
       return fresh ? { ...asset, src: fresh } : asset;
     }),
     tracks: rawProject.tracks.map((track) => ({
       ...track,
       clips: track.clips.map((clip) => {
-        const fresh = clip.assetId
-          ? resolvedSrcByAssetId.get(clip.assetId)
-          : undefined;
+        const fresh =
+          (clip.assetId ? resolvedSrcByAssetId.get(clip.assetId) : undefined) ??
+          (clip.src ? resolvedSrcByOldSrc.get(clip.src) : undefined);
         return fresh ? { ...clip, src: fresh } : clip;
       }),
     })),
   };
 
   return ProjectJSONSchema.parse(restoredProject);
+}
+
+/** Đổi tên một dự án đã lưu trên Supabase (cập nhật đồng bộ cả cột `name` và `project_json.name`). */
+export async function renameCloudProject(
+  projectId: string,
+  newName: string,
+): Promise<CloudProjectSummary> {
+  const trimmed = newName.trim();
+  if (!trimmed) {
+    throw new Error("Tên dự án không được để trống.");
+  }
+
+  const supabase = getSupabaseClient();
+  if (!supabase) {
+    throw new Error("Chưa cấu hình biến môi trường Supabase.");
+  }
+
+  const { data: existing, error: fetchErr } = await supabase
+    .from("projects")
+    .select("project_json, created_at")
+    .eq("id", projectId)
+    .single();
+
+  if (fetchErr || !existing?.project_json) {
+    throw new Error(
+      fetchErr
+        ? formatSupabaseError(fetchErr)
+        : "Không tìm thấy dự án cần đổi tên.",
+    );
+  }
+
+  const parsed = ProjectJSONSchema.parse(existing.project_json);
+  const updatedJson: ProjectJSON = {
+    ...parsed,
+    name: trimmed,
+  };
+  const now = new Date().toISOString();
+
+  const { error: updateErr } = await supabase
+    .from("projects")
+    .update({
+      name: trimmed,
+      project_json: updatedJson,
+      updated_at: now,
+    })
+    .eq("id", projectId);
+
+  if (updateErr) {
+    throw new Error(formatSupabaseError(updateErr));
+  }
+
+  return {
+    id: projectId,
+    name: trimmed,
+    createdAt: String(existing.created_at),
+    updatedAt: now,
+  };
 }
 
 /** Xóa một dự án đã lưu trên Supabase Cloud. */

@@ -7,10 +7,12 @@ import {
   Download,
   Film,
   Loader2,
+  LogIn,
   Monitor,
   RotateCcw,
   Smartphone,
   Square,
+  UserRound,
 } from "lucide-react";
 import type { AspectRatio } from "@video-editor/schema";
 import { useProjectStore } from "@/stores";
@@ -130,27 +132,50 @@ export function EditorHeader({
         )}
       </div>
 
-      {/* Right: Cloud + Reset Draft + Aspect Ratio Selector + Export Button */}
+      {/* Right: Account/Auth + Cloud + Reset Draft + Aspect Ratio Selector + Export Button */}
       <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
           onClick={onOpenCloud}
           title={
             cloudUserEmail
-              ? `Đã kết nối Supabase (${cloudUserEmail}) — Quản lý dự án Cloud`
-              : "Đăng nhập & đồng bộ dự án với Supabase Cloud"
+              ? `Tài khoản: ${cloudUserEmail}`
+              : "Đăng nhập tài khoản (Email hoặc Google)"
           }
-          aria-label="Mở Supabase Cloud và tài khoản"
+          aria-label={
+            cloudUserEmail
+              ? `Tài khoản ${cloudUserEmail}`
+              : "Đăng nhập tài khoản"
+          }
           className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${
             cloudUserEmail
               ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25"
               : "border-zinc-800 bg-[#161619] text-zinc-300 hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100"
           }`}
         >
-          <Cloud className="h-3.5 w-3.5" aria-hidden="true" />
+          {cloudUserEmail ? (
+            <UserRound className="h-3.5 w-3.5" aria-hidden="true" />
+          ) : (
+            <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
+          )}
           <span className="max-w-24 truncate">
-            {cloudUserEmail ? cloudUserEmail.split("@")[0] : "Cloud"}
+            {cloudUserEmail ? cloudUserEmail.split("@")[0] : "Đăng nhập"}
           </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenCloud}
+          title={
+            cloudUserEmail
+              ? "Mở danh sách Dự án của tôi trên Cloud & Lưu Supabase"
+              : "Lưu / Mở dự án trên Cloud (yêu cầu đăng nhập)"
+          }
+          aria-label="Mở Dự án của tôi trên Cloud"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#161619] px-2.5 py-1.5 text-xs font-medium text-zinc-300 transition-colors hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+        >
+          <Cloud className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+          <span>Cloud</span>
         </button>
 
         <button

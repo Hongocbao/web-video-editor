@@ -65,39 +65,39 @@ CREATE POLICY "Users can view own export jobs"
   ON public.export_jobs FOR SELECT
   USING (auth.uid() = user_id);
 
--- 4. Tạo Storage bucket riêng tư để đồng bộ media giữa nhiều thiết bị
+-- 4. Tạo Storage bucket `editor-media` theo từng {user_id}/{project_id}
 INSERT INTO storage.buckets (id, name, public)
-VALUES ('video-media', 'video-media', false)
+VALUES ('editor-media', 'editor-media', false)
 ON CONFLICT (id) DO NOTHING;
 
-DROP POLICY IF EXISTS "Users can read own media" ON storage.objects;
-CREATE POLICY "Users can read own media"
+DROP POLICY IF EXISTS "Users can read own editor media" ON storage.objects;
+CREATE POLICY "Users can read own editor media"
   ON storage.objects FOR SELECT
   USING (
-    bucket_id = 'video-media'
+    bucket_id = 'editor-media'
     AND (storage.foldername(name))[1] = auth.uid()::text
   );
 
-DROP POLICY IF EXISTS "Users can upload own media" ON storage.objects;
-CREATE POLICY "Users can upload own media"
+DROP POLICY IF EXISTS "Users can upload own editor media" ON storage.objects;
+CREATE POLICY "Users can upload own editor media"
   ON storage.objects FOR INSERT
   WITH CHECK (
-    bucket_id = 'video-media'
+    bucket_id = 'editor-media'
     AND (storage.foldername(name))[1] = auth.uid()::text
   );
 
-DROP POLICY IF EXISTS "Users can update own media" ON storage.objects;
-CREATE POLICY "Users can update own media"
+DROP POLICY IF EXISTS "Users can update own editor media" ON storage.objects;
+CREATE POLICY "Users can update own editor media"
   ON storage.objects FOR UPDATE
   USING (
-    bucket_id = 'video-media'
+    bucket_id = 'editor-media'
     AND (storage.foldername(name))[1] = auth.uid()::text
   );
 
-DROP POLICY IF EXISTS "Users can delete own media" ON storage.objects;
-CREATE POLICY "Users can delete own media"
+DROP POLICY IF EXISTS "Users can delete own editor media" ON storage.objects;
+CREATE POLICY "Users can delete own editor media"
   ON storage.objects FOR DELETE
   USING (
-    bucket_id = 'video-media'
+    bucket_id = 'editor-media'
     AND (storage.foldername(name))[1] = auth.uid()::text
   );

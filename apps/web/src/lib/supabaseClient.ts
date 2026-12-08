@@ -1,6 +1,7 @@
 "use client";
 
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { createBrowserClient } from "@supabase/ssr";
+import type { SupabaseClient } from "@supabase/supabase-js";
 
 let cachedClient: SupabaseClient | null | undefined;
 
@@ -22,8 +23,8 @@ export function isSupabaseConfigured(): boolean {
 }
 
 /**
- * Trả về Supabase client singleton an toàn.
- * Nếu chưa cấu hình biến môi trường thì trả về null (không làm crash chế độ local).
+ * Supabase Browser Client theo chuẩn `@supabase/ssr` cho Next.js App Router.
+ * Trả về `null` an toàn nếu chưa cấu hình biến môi trường (không làm crash chế độ local).
  */
 export function getSupabaseClient(): SupabaseClient | null {
   if (cachedClient !== undefined) {
@@ -36,12 +37,6 @@ export function getSupabaseClient(): SupabaseClient | null {
     return null;
   }
 
-  cachedClient = createClient(env.url, env.key, {
-    auth: {
-      persistSession: true,
-      autoRefreshToken: true,
-      detectSessionInUrl: true,
-    },
-  });
+  cachedClient = createBrowserClient(env.url, env.key);
   return cachedClient;
 }
