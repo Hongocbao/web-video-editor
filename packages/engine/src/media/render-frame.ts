@@ -56,7 +56,11 @@ function applyChromaKeyInPlace(
 
   const similarity = Math.max(0.01, config.similarity);
   const smoothness = Math.max(0, config.smoothness);
-  const upperThreshold = similarity + smoothness;
+  const simScaled = similarity * 255;
+  const upperScaled = (similarity + smoothness) * 255;
+  const simSq = simScaled * simScaled;
+  const upperSq = upperScaled * upperScaled;
+  const bandWidth = upperScaled - simScaled;
 
   for (let i = 0; i < data.length; i += 4) {
     const a = data[i + 3];
@@ -66,14 +70,14 @@ function applyChromaKeyInPlace(
     const g = data[i + 1];
     const b = data[i + 2];
 
-    const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
-    const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
-    const dist = Math.hypot(cb - targetCb, cr - targetCr) / 255;
+    const dCb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b - targetCb;
+    const dCr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b - targetCr;
+    const distSq = dCb * dCb + dCr * dCr;
 
-    if (dist <= similarity) {
+    if (distSq <= simSq) {
       data[i + 3] = 0;
-    } else if (smoothness > 0 && dist < upperThreshold) {
-      const ratio = (dist - similarity) / smoothness;
+    } else if (bandWidth > 0 && distSq < upperSq) {
+      const ratio = (Math.sqrt(distSq) - simScaled) / bandWidth;
       data[i + 3] = Math.round(a * ratio);
     }
   }

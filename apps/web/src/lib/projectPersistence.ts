@@ -149,6 +149,9 @@ export async function restoreDraftFromIndexedDB(): Promise<{
       readTx.objectStore(STORE_MEDIA).getAll(),
     )) as StoredMediaRecord[];
 
+    // Giải phóng các object URL cũ trước khi cấp lại URL mới (tránh rò rỉ khi Strict Mode mount lại)
+    browserMediaCache.dispose();
+
     const blobMap = new Map<string, StoredMediaRecord>();
     for (const item of mediaRecords) {
       blobMap.set(item.assetId, item);

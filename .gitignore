@@ -1,63 +1,37 @@
-# Node / Next.js / TypeScript
+# Dependencies
 node_modules/
+
+# Next.js / Build outputs
 .next/
 out/
 dist/
+build/
+coverage/
 *.tsbuildinfo
 next-env.d.ts
+
+# Environment variables (keep .env.example tracked)
 .env
 .env.local
 .env.*.local
+!.env.example
+
+# Logs & Package managers
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
-
-# Miscellaneous
-*.class
 *.log
+
+# Python cache (skill validation scripts)
+__pycache__/
 *.pyc
-*.swp
+
+# OS & Editors
 .DS_Store
-.atom/
-.build/
-.buildlog/
-.history
-.svn/
-.swiftpm/
-migrate_working_dir/
-
-# IntelliJ related
-*.iml
-*.ipr
-*.iws
+Thumbs.db
+*.swp
 .idea/
-
-# The .vscode folder contains launch configuration and tasks you configure in
-# VS Code which you may wish to be included in version control, so this line
-# is commented out by default.
-#.vscode/
-
-# Flutter/Dart/Pub related
-**/doc/api/
-**/ios/Flutter/.last_build_id
-.dart_tool/
-.flutter-plugins-dependencies
-.pub-cache/
-.pub/
-/build/
-/coverage/
-
-# Symbolication related
-app.*.symbols
-
-# Obfuscation related
-app.*.map.json
-
-# Android Studio will place build artifacts here
-/android/app/debug
-/android/app/profile
-/android/app/release
-
-# Widget Preview related
-.widget_preview/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
