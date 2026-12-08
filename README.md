@@ -11,22 +11,28 @@
 
 ---
 
-## Highlights & Features (Phase 1 MVP)
+## Highlights & Features
 
+### Phase 1 — Browser-First Client Pro
 - **Multi-Track Timeline Editor (`Video`, `Audio`, `Text`)**
-  - Smooth drag-and-drop clip movement with magnetic **< 8px snapping** (to `0s`, playhead, and clip edges) and automatic non-overlapping collision clamping.
+  - Smooth drag-and-drop clip movement + **Left/Right Trim Handles** with magnetic **< 8px snapping** (to `0s`, playhead, and clip edges) and automatic non-overlapping collision clamping.
   - Interactive red playhead scrubbing, clip splitting at playhead (`S`), clip deletion (`Delete`), track mute/lock, and dynamic timeline zoom (`+` / `-` / `Ctrl + Wheel`).
-  - Full **Undo / Redo** history powered by `zundo`, isolating project mutations from transient UI state and grouping drag/slider gestures into single undo steps.
-- **Local Media Import & Asset Library**
-  - Drag-and-drop or browse local video (`.mp4`, `.webm`), image (`.png`, `.jpg`, `.webp`), and audio (`.mp3`, `.wav`) files via `URL.createObjectURL`.
-  - Automatic client-side metadata extraction (`duration`, `width`, `height`, video thumbnails) with click-to-add and drag-to-timeline placement.
+  - Full **Undo / Redo** history powered by `zundo`, isolating project mutations from transient UI state and grouping drag/trim/slider gestures into single undo steps.
+- **Local Auto-Save (`IndexedDB`)**
+  - Debounced (1s) auto-save of `ProjectJSON` and local media `Blob`/`File` assets into IndexedDB.
+  - Automatic project & media restoration on page reload (`F5`) plus one-click **"Dự án mới"** draft reset.
+- **Local Media Import, Transitions & Chroma Key**
+  - Drag-and-drop or browse local video (`.mp4`, `.webm`), image (`.png`, `.jpg`, `.webp`), and audio (`.mp3`, `.wav`) files with automatic metadata & thumbnail extraction.
+  - Real-time **Transitions** (`fade`, `slideLeft`, `zoomIn`) on Canvas 2D and FFmpeg export.
+  - Real-time **Chroma Key** (green/blue screen removal via YCbCr keying on Canvas 2D, mapped to FFmpeg `chromakey`).
 - **Real-Time Canvas 2D Preview & Audio Sync**
-  - Dynamic aspect ratio switching: **16:9** (YouTube), **9:16** (TikTok / Reels / Shorts), and **1:1** (Square).
-  - Authoritative playback clock anchored to `AudioContext.currentTime` with coalesced seeking, real-time speed (`0.25x–4x`), per-clip volume mixing, CSS/Canvas color filters (`brightness`, `contrast`, `saturation`), clip transforms, and live Vietnamese-ready text/subtitle rendering.
-- **Client-Side MP4 Export (`FFmpeg.wasm`)**
-  - Runs inside a Web Worker with `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` configured for multi-threaded `SharedArrayBuffer` (with automatic single-threaded fallback).
-  - Converts `ProjectJSON` into a complete `filter_complex` pipeline: `trim`/`atrim`, `setpts`/`atempo` speed chains, aspect-ratio `scale`/`pad`, `eq` color filters, multi-track `amix` audio mixing, and pixel-matched PNG text overlays.
-  - Resolution presets (**720p HD** / **1080p Full HD**), duration warnings (> 3 minutes), live progress tracking, instant cancellation (`AbortSignal` + worker termination), automatic `.mp4` download, and virtual filesystem cleanup (`deleteFile`).
+  - Dynamic aspect ratio switching: **16:9**, **9:16**, and **1:1**.
+  - Authoritative playback clock anchored to `AudioContext.currentTime` with coalesced seeking, real-time speed (`0.25x–4x`), per-clip volume mixing, color filters (`brightness`, `contrast`, `saturation`), and Vietnamese-ready text overlays.
+
+### Phase 2 — Hybrid Cloud Export (`apps/api` + `apps/worker` + Docker)
+- **Hybrid Export Modal**:
+  - Short videos (≤ 3 min, `720p`/`1080p`) render directly in the browser via **FFmpeg.wasm** (`SharedArrayBuffer` / COOP+COEP) — works 100% locally even when Docker/Backend is offline.
+  - Long videos (> 3 min) or **4K Ultra HD** uploads source files directly to S3/MinIO via Presigned URLs, enqueues a **BullMQ** render job on `apps/api`, renders with native FFmpeg in `apps/worker` (reusing `buildFFmpegExportPlan` from `packages/engine`), and returns a signed MP4 download link.
 
 ---
 
@@ -43,25 +49,15 @@ apps/web (Next.js UI + Zustand/zundo)
 ### Workspace Layout
 
 ```text
+├── docker-compose.yml            # Local PostgreSQL 16, Redis 7, and MinIO (S3-compatible)
 ├── apps/
-│   └── web/                      # Next.js 16 App Router UI, Tailwind CSS, Zustand store, FFmpeg.wasm runner
-│       ├── next.config.ts        # COOP/COEP headers for SharedArrayBuffer + Turbopack config
-│       └── src/
-│           ├── app/              # Layout, global styles, main editor route
-│           ├── components/       # Header, PreviewStage, PlaybackControls, TimelinePanel, BottomToolBar, ExportModal
-│           ├── lib/              # Client-side FFmpeg.wasm Web Worker runner
-│           └── stores/           # Zustand + zundo temporal undo/redo store
+│   ├── web/                      # Next.js 16 App Router UI, Tailwind CSS, Zustand, IndexedDB, FFmpeg.wasm + Hybrid Export
+│   ├── api/                      # Fastify 5 REST API (PostgreSQL/Drizzle, S3/MinIO Presigned URLs, BullMQ Producer)
+│   └── worker/                   # BullMQ Render Worker running native FFmpeg via @video-editor/engine
 ├── packages/
-│   ├── engine/                   # Pure TypeScript engine (zero React/Zustand imports)
-│   │   └── src/
-│   │       ├── timeline/         # Immutable clip operations, ms↔px coordinates, snap & collision math
-│   │       ├── media/            # Local file import, MediaCache, AudioMasterClock, Canvas renderFrame
-│   │       └── export/           # ProjectJSON → FFmpeg CLI / filter_complex builder & export analyzer
+│   ├── engine/                   # Pure TypeScript engine (timeline ops, trim/snap, Canvas/ChromaKey/Audio, FFmpeg builder)
 │   └── schema/                   # Single source of truth for ProjectJSON (Zod v4 + TypeScript types)
-│       └── src/
-│           ├── project.ts        # Validation rules (integer ms, unique IDs, non-overlapping clips)
-│           └── mock-project.ts   # Preloaded demo project (3 video clips, 1 BGM, 2 text overlays)
-└── .agents/skills/               # Modular engineering specs & validation scripts
+└── .agents/skills/               # 7 modular engineering skills & validation scripts
 ```
 
 ---
@@ -101,10 +97,18 @@ Open [http://localhost:3000](http://localhost:3000) in a modern Chromium/Firefox
 ### Scripts
 
 ```bash
-npm run dev     # Run Next.js dev server (apps/web)
-npm run build   # Typecheck and create production build
-npm run start   # Start production server
-npm run lint    # Run ESLint across apps/web
+# Local Web Editor only (works without Docker/Backend)
+npm run dev
+
+# Optional Phase 2 Cloud Render stack (requires Docker + native ffmpeg in PATH)
+docker compose up -d
+npm run dev:api
+npm run dev:worker
+
+# Build, Lint & Typecheck across all workspaces
+npm run build
+npm run lint
+npm run typecheck
 ```
 
 ### Verify Cross-Origin Isolation (Optional)
@@ -132,8 +136,9 @@ python .agents/skills/export-pipeline/scripts/check_isolation.py http://localhos
 
 ## Roadmap
 
-- [x] **Phase 1 — Browser-Only MVP**: Monorepo architecture, Zod `ProjectJSON` schema, multi-track timeline with snap & undo/redo, local media import, Canvas 2D preview with Web Audio sync, basic filters/text/speed controls, client-side MP4 export via FFmpeg.wasm.
-- [ ] **Phase 2 — Advanced Tools & Cloud Scaling**: Chroma key / AI background removal, transitions & keyframes, clip trim handles, backend API, cloud object storage, and GPU FFmpeg server render queue for 4K / long-form videos.
+- [x] **Phase 1 — Client Pro**: Monorepo architecture, Zod `ProjectJSON` schema, multi-track timeline with snap, trim handles & undo/redo, IndexedDB auto-save, local media import, Canvas 2D preview with Web Audio sync, transitions, chroma key, client-side MP4 export via FFmpeg.wasm.
+- [x] **Phase 2 — Backend & Hybrid Cloud Render**: Docker Compose (PostgreSQL, Redis, MinIO), `apps/api` (Fastify + Drizzle + Presigned URLs + BullMQ), `apps/worker` (native FFmpeg worker reusing `@video-editor/engine`), Hybrid Export modal (720p/1080p local + >3min/4K cloud).
+- [ ] **Phase 3 — AI & Collaboration**: AI auto-subtitles (Whisper), AI background removal (RVM/SAM), multi-user auth & cloud workspace sync.
 
 ---
 
